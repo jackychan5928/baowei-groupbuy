@@ -100,7 +100,7 @@
                     <i class="fa-solid fa-share-nodes"></i>
                     <span class="hidden xs:inline sm:inline">分享網址</span>
                 </button>
-                <div class="flex items-center bg-red-950/60 p-1 rounded-2xl border border-amber-400/40 shadow-inner">
+                <div id="mode-switcher-pill" class="flex items-center bg-red-950/60 p-1 rounded-2xl border border-amber-400/40 shadow-inner">
                     <button id="btn-mode-member" onclick="switchMode('member')" class="px-3 sm:px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 bg-amber-400 text-red-950 shadow">
                         <i class="fa-solid fa-basket-shopping"></i>
                         <span>團員點單</span>
@@ -1109,6 +1109,7 @@ function saveConfigValue(sheet, key, value) {
         // App State
         let state = {
             mode: 'member', // 'member' | 'admin'
+            isMemberOnlyLink: false,
             adminAuthenticated: false,
             adminTab: 'orders',
             selectedCategory: '全部商品',
@@ -1173,6 +1174,14 @@ function saveConfigValue(sheet, key, value) {
             document.getElementById('gas-backend-code-block').textContent = GAS_BACKEND_TEMPLATE;
             loadLocalCache();
             state.gasUrl = getActiveGasUrl();
+
+            // Detect ?role=member in URL to hide Organizer ("主揪管理") button for shared member links
+            const urlParams = new URLSearchParams(window.location.search);
+            if (urlParams.get('role') === 'member') {
+                state.isMemberOnlyLink = true;
+                const modePill = document.getElementById('mode-switcher-pill');
+                if (modePill) modePill.classList.add('hidden');
+            }
 
             if (state.gasUrl) {
                 updateConnectionBadge('connecting');
@@ -2572,6 +2581,7 @@ function saveConfigValue(sheet, key, value) {
             const urlObj = new URL(window.location.href);
             urlObj.hash = '';
             urlObj.searchParams.delete('mode');
+            urlObj.searchParams.set('role', 'member');
             // If user configured a custom GAS URL in localStorage (not hardcoded), attach ?api= so members auto-connect too
             const customLocalGas = (localStorage.getItem(GAS_URL_STORAGE_KEY) || '').trim();
             if (!PRESET_GOOGLE_SCRIPT_URL && customLocalGas) {
