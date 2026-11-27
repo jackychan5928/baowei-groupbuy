@@ -2613,10 +2613,25 @@ function saveConfigValue(sheet, key, value) {
                     canvas.height = h;
                     const ctx = canvas.getContext('2d');
                     ctx.drawImage(img, 0, 0, w, h);
-                    const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.72);
+
+                    // Iteratively compress to guarantee the string fits safely within Google Sheets' 50,000-char cell limit
+                    let quality = 0.68;
+                    let compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+                    while (compressedDataUrl.length > 38000 && quality > 0.25) {
+                        quality -= 0.12;
+                        compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+                    }
+                    if (compressedDataUrl.length > 38000) {
+                        const scale = 0.65;
+                        canvas.width = Math.round(w * scale);
+                        canvas.height = Math.round(h * scale);
+                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                        compressedDataUrl = canvas.toDataURL('image/jpeg', 0.55);
+                    }
+
                     document.getElementById('prod-edit-image').value = compressedDataUrl;
                     updateProductImagePreview(compressedDataUrl);
-                    showToast('照片已自動壓縮完成，請點擊「儲存商品」！', 'success');
+                    showToast('照片已最佳化壓縮完成，請點擊「儲存商品」！', 'success');
                 };
                 img.src = e.target.result;
             };
@@ -2667,9 +2682,14 @@ function saveConfigValue(sheet, key, value) {
             closeModal('product-edit-modal');
             renderAll();
             if (state.gasUrl) {
-                await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, true);
+                showToast('正在將商品與照片同步至 Google 試算表...', 'info');
+                const res = await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, false);
+                if (!res) {
+                    showToast('照片同步至 Google 試算表失敗（可能檔案過大），請改用精簡照片或圖片網址', 'error');
+                    return;
+                }
             }
-            showToast(`已儲存商品「${name}」`, 'success');
+            showToast(`已成功儲存並同步商品「${name}」`, 'success');
         };
 
         window.deleteProduct = function(prodId) {
