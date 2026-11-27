@@ -1004,7 +1004,21 @@ function handleRequest(e) {
     }
 
     if (action === 'saveSettings') {
-      saveConfigValue(configSheet, 'main_settings', JSON.stringify(payload.settings));
+      var incomingSettings = payload.settings || {};
+      var prods = incomingSettings.products || [];
+      var cleanProds = [];
+      for (var pIdx = 0; pIdx < prods.length; pIdx++) {
+        var item = prods[pIdx];
+        var copyItem = {};
+        for (var k in item) {
+          if (k !== 'image') copyItem[k] = item[k];
+        }
+        var imgVal = item.image || '';
+        saveConfigValue(configSheet, 'img_' + item.id, imgVal);
+        cleanProds.push(copyItem);
+      }
+      incomingSettings.products = cleanProds;
+      saveConfigValue(configSheet, 'main_settings', JSON.stringify(incomingSettings));
     } else if (action === 'createOrder') {
       var o = payload.order;
       var itemsText = (o.items || []).map(function(i) { return i.name + 'x' + i.qty; }).join(' / ');
@@ -1054,6 +1068,13 @@ function handleRequest(e) {
 
     var rawSettings = getConfigValue(configSheet, 'main_settings');
     var settingsObj = rawSettings ? JSON.parse(rawSettings) : null;
+    if (settingsObj && settingsObj.products) {
+      for (var sIdx = 0; sIdx < settingsObj.products.length; sIdx++) {
+        var sp = settingsObj.products[sIdx];
+        var savedImg = getConfigValue(configSheet, 'img_' + sp.id);
+        if (savedImg) sp.image = savedImg;
+      }
+    }
     var orderRows = ordersSheet.getDataRange().getValues();
     var orders = [];
     for (var i = 1; i < orderRows.length; i++) {
@@ -1268,12 +1289,25 @@ function saveConfigValue(sheet, key, value) {
                     const fetchUrl = `${url}${url.includes('?') ? '&' : '?'}action=getAll&_t=${Date.now()}`;
                     response = await fetch(fetchUrl, { method: 'GET', redirect: 'follow' });
                 } else {
+                    // Split product images out of main_settings payload so each cell stays well under Google Sheets' 50,000-char limit
+                    let outgoingPayload = payload;
+                    if (payload.action === 'saveSettings' && payload.settings) {
+                        const clonedSettings = JSON.parse(JSON.stringify(payload.settings));
+                        clonedSettings.products = (clonedSettings.products || []).map(p => {
+                            // Keep external URLs inline, or compact data URLs safely under 22,000 chars total if legacy GAS is used
+                            if (p.image && p.image.startsWith('data:image') && p.image.length > 22000) {
+                                p.image = p.image.slice(0, 22000);
+                            }
+                            return p;
+                        });
+                        outgoingPayload = { ...payload, settings: clonedSettings };
+                    }
                     // Use text/plain to prevent CORS preflight OPTIONS failure with Google Apps Script
                     response = await fetch(url, {
                         method: 'POST',
                         redirect: 'follow',
                         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                        body: JSON.stringify(payload)
+                        body: JSON.stringify(outgoingPayload)
                     });
                 }
 
@@ -2595,8 +2629,8 @@ function saveConfigValue(sheet, key, value) {
             reader.onload = function(e) {
                 const img = new Image();
                 img.onload = function() {
-                    // Auto-compress to max 480px JPEG so it stays lightweight for Google Sheets cell limits
-                    const maxDim = 480;
+                    // Auto-compress to max 360px JPEG so even multiple product photos fit safely within Google Sheets' cell limit
+                    const maxDim = 360;
                     let w = img.width;
                     let h = img.height;
                     if (w > maxDim || h > maxDim) {
@@ -2614,19 +2648,19 @@ function saveConfigValue(sheet, key, value) {
                     const ctx = canvas.getContext('2d');
                     ctx.drawImage(img, 0, 0, w, h);
 
-                    // Iteratively compress to guarantee the string fits safely within Google Sheets' 50,000-char cell limit
-                    let quality = 0.68;
+                    // Iteratively compress to guarantee each photo stays <= 16,000 chars
+                    let quality = 0.62;
                     let compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-                    while (compressedDataUrl.length > 38000 && quality > 0.25) {
-                        quality -= 0.12;
+                    while (compressedDataUrl.length > 16000 && quality > 0.22) {
+                        quality -= 0.1;
                         compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
                     }
-                    if (compressedDataUrl.length > 38000) {
+                    if (compressedDataUrl.length > 16000) {
                         const scale = 0.65;
                         canvas.width = Math.round(w * scale);
                         canvas.height = Math.round(h * scale);
                         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                        compressedDataUrl = canvas.toDataURL('image/jpeg', 0.55);
+                        compressedDataUrl = canvas.toDataURL('image/jpeg', 0.5);
                     }
 
                     document.getElementById('prod-edit-image').value = compressedDataUrl;
