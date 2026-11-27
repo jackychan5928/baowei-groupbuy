@@ -720,11 +720,11 @@
                 </button>
             </div>
             <div class="p-5 space-y-4">
-                <p class="text-xs text-stone-600">請輸入主揪管理密碼以進入對帳與後台管理（預設密碼提示：<strong class="text-red-700">8888</strong>）。</p>
+                <p class="text-xs text-stone-600">請輸入主揪管理密碼以進入對帳與後台管理。</p>
                 <input type="password" id="admin-password-input" onkeyup="if(event.key==='Enter') verifyAdminPassword()" placeholder="請輸入管理密碼" class="w-full px-4 py-2.5 border border-stone-300 rounded-xl text-center text-lg font-black tracking-widest focus:ring-2 focus:ring-red-600 focus:outline-none">
                 <div class="flex gap-2">
-                    <button onclick="quickEnterAdmin()" class="flex-1 py-2.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-xs border border-amber-300 transition">
-                        一鍵體驗主揪後台
+                    <button onclick="closeModal('admin-auth-modal')" class="flex-1 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 font-bold text-sm transition">
+                        取消
                     </button>
                     <button onclick="verifyAdminPassword()" class="flex-1 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-white font-black text-sm shadow transition">
                         確認進入
@@ -2264,15 +2264,8 @@ function saveConfigValue(sheet, key, value) {
                 switchMode('admin');
                 showToast('歡迎進入主揪管理後台！', 'success');
             } else {
-                showToast('管理密碼錯誤，請重新輸入（預設 8888）', 'error');
+                showToast('管理密碼錯誤，請重新輸入！', 'error');
             }
-        };
-
-        window.quickEnterAdmin = function() {
-            state.adminAuthenticated = true;
-            closeModal('admin-auth-modal');
-            switchMode('admin');
-            showToast('已開啟主揪管理後台', 'success');
         };
 
         // ==========================================
