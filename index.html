@@ -1324,7 +1324,7 @@ function saveConfigValue(sheet, key, value) {
                         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                         body: JSON.stringify({ action: 'saveSettings', settings: state.settings })
                     });
-                } else if (result.settings) {
+                } else if (result.settings && payload.action !== 'saveSettings') {
                     state.settings = {
                         ...DEFAULT_SETTINGS,
                         ...result.settings,
@@ -1342,7 +1342,7 @@ function saveConfigValue(sheet, key, value) {
 
                 saveLocalCache();
                 updateConnectionBadge('online');
-                renderAll();
+                renderAll(silent);
                 return result;
             } catch (err) {
                 console.error('Google Sheets sync error:', err);
@@ -1353,257 +1353,190 @@ function saveConfigValue(sheet, key, value) {
                 return null;
             } finally {
                 state.isSyncing = false;
-                if (refreshIcon) refreshIcon.classList.remove('fa-spin');
+                const icon = document.getElementById('sync-refresh-icon');
+                if (icon) icon.classList.remove('fa-spin');
             }
         }
 
         window.manualSyncNow = async function() {
             if (!state.gasUrl) {
-                showToast('尚未設定 Google 試算表網址（可至「主揪管理 → 開團設定」設定）', 'warning');
+                showToast('尚未設定 Google 試算表網址，目前為單機暫存模式', 'info');
                 return;
             }
+            showToast('正在同步最新訂單與設定...', 'info');
             const res = await syncWithGoogleSheet({ action: 'getAll' }, false);
             if (res) {
-                showToast('已從 Google 試算表同步最新訂單！', 'success');
+                showToast('已同步至最新資料！', 'success');
             }
         };
+
+        function updateConnectionBadge(status) {
+            const badge = document.getElementById('connection-badge');
+            if (!badge) return;
+            if (status === 'online') {
+                badge.innerHTML = `<span class="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-emerald-400"></span><span class="hidden sm:inline">試算表已連線</span><span class="sm:hidden">已連線</span>`;
+                badge.className = 'cursor-pointer inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-emerald-950/60 text-emerald-200 border border-emerald-400/40 hover:bg-emerald-900 transition shrink-0 whitespace-nowrap';
+            } else if (status === 'connecting') {
+                badge.innerHTML = `<span class="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-amber-300 animate-ping"></span><span class="hidden sm:inline">連線同步中...</span><span class="sm:hidden">同步中</span>`;
+                badge.className = 'cursor-pointer inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-amber-900/60 text-amber-200 border border-amber-400/40 transition shrink-0 whitespace-nowrap';
+            } else if (status === 'error') {
+                badge.innerHTML = `<span class="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-rose-400"></span><span class="hidden sm:inline">試算表連線異常</span><span class="sm:hidden">異常</span>`;
+                badge.className = 'cursor-pointer inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-rose-950/70 text-rose-200 border border-rose-400/40 hover:bg-rose-900 transition shrink-0 whitespace-nowrap';
+            } else {
+                badge.innerHTML = `<span class="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-stone-300"></span><span class="hidden sm:inline">本機單機模式</span><span class="sm:hidden">單機</span>`;
+                badge.className = 'cursor-pointer inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-stone-800/60 text-amber-100 border border-amber-400/30 hover:bg-stone-800 transition shrink-0 whitespace-nowrap';
+            }
+        }
 
         window.handleConnectionBadgeClick = function() {
             if (state.mode === 'admin') {
                 switchAdminTab('settings');
-            } else if (!state.gasUrl) {
-                showToast('目前為本機展示模式；主揪可進入「主揪管理」串接 Google 試算表！', 'info');
+                document.getElementById('edit-gas-url')?.focus();
+            } else if (!state.isMemberOnlyLink) {
+                showToast('請切換至「主揪管理 → 開團設定」設定 Google 試算表網址', 'info');
             } else {
                 manualSyncNow();
             }
         };
 
-        // Helper: Determine whether the group is currently closed (Manual OR Auto-Expired)
+        // ==========================================
+        // DEADLINE & COUNTDOWN LOGIC
+        // ==========================================
+        function formatDeadlineDisplay(deadlineStr) {
+            if (!deadlineStr) return '不限時（依主揪公告為準）';
+            const dt = new Date(deadlineStr);
+            if (isNaN(dt.getTime())) return deadlineStr;
+            const days = ['日', '一', '二', '三', '四', '五', '六'];
+            const yyyy = dt.getFullYear();
+            const mm = String(dt.getMonth() + 1).padStart(2, '0');
+            const dd = String(dt.getDate()).padStart(2, '0');
+            const hh = String(dt.getHours()).padStart(2, '0');
+            const min = String(dt.getMinutes()).padStart(2, '0');
+            return `${yyyy}/${mm}/${dd} (${days[dt.getDay()]}) ${hh}:${min}`;
+        }
+
         function getGroupClosedStatus() {
             const s = state.settings;
-            const isManualClosed = s.status === 'closed';
-            const deadlineMs = parseDeadlineToMs(s.deadline);
-            const isAutoExpired = deadlineMs !== null && Date.now() >= deadlineMs;
-            return {
-                isClosed: isManualClosed || isAutoExpired,
-                isManualClosed,
-                isAutoExpired,
-                deadlineMs
-            };
-        }
-
-        function parseDeadlineToMs(deadlineStr) {
-            if (!deadlineStr || typeof deadlineStr !== 'string') return null;
-            const normalized = deadlineStr.trim().replace(' ', 'T');
-            const parsed = new Date(normalized).getTime();
-            return Number.isNaN(parsed) ? null : parsed;
-        }
-
-        function formatDeadlineDisplay(deadlineStr) {
-            const ms = parseDeadlineToMs(deadlineStr);
-            if (ms === null) return deadlineStr ? deadlineStr : '未設定截止時間（手動收單）';
-            const d = new Date(ms);
-            const weekdays = ['日', '一', '二', '三', '四', '五', '六'];
-            const yyyy = d.getFullYear();
-            const mm = String(d.getMonth() + 1).padStart(2, '0');
-            const dd = String(d.getDate()).padStart(2, '0');
-            const hh = String(d.getHours()).padStart(2, '0');
-            const min = String(d.getMinutes()).padStart(2, '0');
-            return `${yyyy}/${mm}/${dd} (${weekdays[d.getDay()]}) ${hh}:${min}`;
-        }
-
-        function formatToDatetimeLocalValue(deadlineStr) {
-            const ms = parseDeadlineToMs(deadlineStr);
-            if (ms === null) return '';
-            const d = new Date(ms);
-            const yyyy = d.getFullYear();
-            const mm = String(d.getMonth() + 1).padStart(2, '0');
-            const dd = String(d.getDate()).padStart(2, '0');
-            const hh = String(d.getHours()).padStart(2, '0');
-            const min = String(d.getMinutes()).padStart(2, '0');
-            return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
-        }
-
-        // Realtime 1-Second Ticker for Countdown & Auto-Close Trigger
-        function startCountdownTicker() {
-            setInterval(() => {
-                const status = getGroupClosedStatus();
-                updateCountdownUI(status);
-
-                // Detect exact moment of transition between Open <-> Closed (e.g., auto-expiration)
-                if (state.lastComputedClosed !== null && state.lastComputedClosed !== status.isClosed) {
-                    if (status.isClosed && status.isAutoExpired) {
-                        showToast('⏰ 收單截止時間已到，系統已自動結單並鎖定下單！', 'warning');
+            if (s.status === 'closed') {
+                return { isClosed: true, reason: 'manual', remainingMs: 0 };
+            }
+            if (s.deadline) {
+                const deadlineTime = new Date(s.deadline).getTime();
+                if (!isNaN(deadlineTime)) {
+                    const diff = deadlineTime - Date.now();
+                    if (diff <= 0) {
+                        return { isClosed: true, reason: 'expired', remainingMs: 0 };
                     }
-                    renderAll();
-                    if (!document.getElementById('lookup-modal').classList.contains('hidden')) {
-                        searchMyOrders();
-                    }
+                    return { isClosed: false, reason: 'open', remainingMs: diff };
                 }
-                state.lastComputedClosed = status.isClosed;
-            }, 1000);
+            }
+            return { isClosed: false, reason: 'open', remainingMs: null };
         }
 
-        function updateCountdownUI(status = getGroupClosedStatus()) {
+        function updateCountdownUI() {
+            const status = getGroupClosedStatus();
             const board = document.getElementById('countdown-board');
-            const iconBox = document.getElementById('countdown-icon-box');
             const label = document.getElementById('countdown-label');
             const subtext = document.getElementById('countdown-subtext');
-            const digitsBox = document.getElementById('countdown-digits');
-            const adminPill = document.getElementById('admin-live-status-pill');
+            const digits = document.getElementById('countdown-digits');
+            const iconBox = document.getElementById('countdown-icon-box');
+
+            if (!board) return;
 
             const formattedDeadline = formatDeadlineDisplay(state.settings.deadline);
-            subtext.textContent = state.settings.deadline ? `截止時間：${formattedDeadline}` : '目前採手動收單模式';
+            subtext.textContent = state.settings.deadline ? `截止時間：${formattedDeadline}` : '目前未設定自動截止時間';
 
             if (status.isClosed) {
-                board.className = 'rounded-2xl p-3 sm:p-3.5 border-2 border-rose-300 bg-rose-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xs transition-colors duration-300';
-                iconBox.className = 'w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs';
-                iconBox.innerHTML = '<i class="fa-solid fa-lock text-base"></i>';
-                label.className = 'text-xs sm:text-sm font-black text-rose-800';
-                label.textContent = status.isAutoExpired && !status.isManualClosed
-                    ? '⏰ 時間已到，本團已自動結單'
-                    : '🔒 主揪已手動結單，停止收單';
-                digitsBox.classList.add('hidden');
+                board.className = 'rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border-2 border-red-300 bg-red-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-2.5 shadow-xs';
+                iconBox.className = 'w-8 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0 shadow-xs';
+                iconBox.innerHTML = '<i class="fa-solid fa-lock text-sm sm:text-base"></i>';
+                label.textContent = status.reason === 'expired' ? '⏰ 時間已到，本團已自動結單' : '🔒 主揪已手動設定結單';
+                label.className = 'text-xs sm:text-sm font-black text-red-800 truncate';
+                digits.classList.add('hidden');
+            } else if (status.remainingMs !== null) {
+                digits.classList.remove('hidden');
+                const totalSec = Math.floor(status.remainingMs / 1000);
+                const d = Math.floor(totalSec / 86400);
+                const h = Math.floor((totalSec % 86400) / 3600);
+                const m = Math.floor((totalSec % 3600) / 60);
+                const sec = totalSec % 60;
 
-                if (adminPill) {
-                    adminPill.className = 'px-3 py-1.5 rounded-xl bg-rose-100 border border-rose-300 text-xs font-black text-rose-800 flex items-center gap-1.5';
-                    adminPill.innerHTML = `<i class="fa-solid fa-lock"></i> 系統判定：${status.isAutoExpired && !status.isManualClosed ? '已逾時自動結單' : '已手動結單'}`;
+                document.getElementById('cd-days').textContent = String(d).padStart(2, '0');
+                document.getElementById('cd-hours').textContent = String(h).padStart(2, '0');
+                document.getElementById('cd-minutes').textContent = String(m).padStart(2, '0');
+                document.getElementById('cd-seconds').textContent = String(sec).padStart(2, '0');
+
+                if (status.remainingMs < 3600000) {
+                    board.className = 'rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border-2 border-rose-400 bg-gradient-to-r from-rose-50 via-orange-50 to-amber-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-2.5 shadow-xs animate-pulse-gentle';
+                    label.textContent = '🔥 最後衝刺！即將收單：';
+                    label.className = 'text-xs sm:text-sm font-black text-rose-700 truncate';
+                } else {
+                    board.className = 'rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border-2 border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-2.5 shadow-xs';
+                    label.textContent = '距離收單還有：';
+                    label.className = 'text-xs sm:text-sm font-black text-red-900 truncate';
                 }
-                return;
-            }
-
-            if (status.deadlineMs === null) {
-                board.className = 'rounded-2xl p-3 sm:p-3.5 border-2 border-emerald-200 bg-emerald-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xs transition-colors duration-300';
-                iconBox.className = 'w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs';
-                iconBox.innerHTML = '<i class="fa-solid fa-store text-base"></i>';
-                label.className = 'text-xs sm:text-sm font-black text-emerald-900';
-                label.textContent = '熱烈開團接單中（未設定自動截止時間）';
-                digitsBox.classList.add('hidden');
-
-                if (adminPill) {
-                    adminPill.className = 'px-3 py-1.5 rounded-xl bg-emerald-100 border border-emerald-300 text-xs font-black text-emerald-800 flex items-center gap-1.5';
-                    adminPill.innerHTML = `<i class="fa-solid fa-circle-check"></i> 系統判定：開團中（無自動期限）`;
-                }
-                return;
-            }
-
-            // Active countdown
-            const remainingMs = Math.max(0, status.deadlineMs - Date.now());
-            const totalSec = Math.floor(remainingMs / 1000);
-            const days = Math.floor(totalSec / 86400);
-            const hours = Math.floor((totalSec % 86400) / 3600);
-            const minutes = Math.floor((totalSec % 3600) / 60);
-            const seconds = totalSec % 60;
-
-            digitsBox.classList.remove('hidden');
-            document.getElementById('cd-days').textContent = String(days).padStart(2, '0');
-            document.getElementById('cd-hours').textContent = String(hours).padStart(2, '0');
-            document.getElementById('cd-minutes').textContent = String(minutes).padStart(2, '0');
-            document.getElementById('cd-seconds').textContent = String(seconds).padStart(2, '0');
-
-            const isUrgent = remainingMs < 3600 * 1000; // Less than 1 hour
-            if (isUrgent) {
-                board.className = 'rounded-2xl p-3 sm:p-3.5 border-2 border-red-400 bg-gradient-to-r from-red-100 via-orange-100 to-red-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm animate-pulse';
-                iconBox.className = 'w-9 h-9 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0 shadow-xs';
-                iconBox.innerHTML = '<i class="fa-solid fa-fire-flame-curved text-base"></i>';
-                label.className = 'text-xs sm:text-sm font-black text-red-700';
-                label.textContent = '🔥 最後衝刺！即將收單，距離截止還有：';
+                iconBox.className = 'w-8 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-orange-600 text-white flex items-center justify-center shrink-0 shadow-xs';
+                iconBox.innerHTML = '<i class="fa-solid fa-stopwatch text-sm sm:text-base"></i>';
             } else {
-                board.className = 'rounded-2xl p-3 sm:p-3.5 border-2 border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xs';
-                iconBox.className = 'w-9 h-9 rounded-xl bg-orange-600 text-white flex items-center justify-center shrink-0 shadow-xs';
-                iconBox.innerHTML = '<i class="fa-solid fa-stopwatch text-base"></i>';
-                label.className = 'text-xs sm:text-sm font-black text-red-900';
-                label.textContent = '距離收單還有：';
+                board.className = 'rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border-2 border-emerald-200 bg-emerald-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-2.5 shadow-xs';
+                iconBox.className = 'w-8 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs';
+                iconBox.innerHTML = '<i class="fa-solid fa-bag-shopping text-sm sm:text-base"></i>';
+                label.textContent = '熱烈接單中（無自動倒數限制）';
+                label.className = 'text-xs sm:text-sm font-black text-emerald-900 truncate';
+                digits.classList.add('hidden');
             }
 
-            if (adminPill) {
-                adminPill.className = 'px-3 py-1.5 rounded-xl bg-emerald-100 border border-emerald-300 text-xs font-black text-emerald-800 flex items-center gap-1.5';
-                adminPill.innerHTML = `<i class="fa-solid fa-clock"></i> 系統判定：開團中（剩 ${days}天 ${hours}時 ${minutes}分 ${seconds}秒）`;
+            if (state.lastComputedClosed !== null && state.lastComputedClosed !== status.isClosed) {
+                renderAll(true);
             }
+            state.lastComputedClosed = status.isClosed;
         }
-
-        function updateConnectionBadge(statusMode) {
-            const badge = document.getElementById('connection-badge');
-            if (!badge) return;
-            if (statusMode === 'online') {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-emerald-400 animate-pulse"></span><span class="hidden sm:inline">Google 試算表同步中</span><span class="sm:hidden">已連線</span>`;
-            } else if (statusMode === 'connecting') {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-amber-300 animate-ping"></span><span class="hidden sm:inline">連線試算表中...</span><span class="sm:hidden">連線中</span>`;
-            } else if (statusMode === 'error') {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-rose-400"></span><span class="hidden sm:inline">試算表連線異常</span><span class="sm:hidden">異常</span>`;
-            } else {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-amber-400"></span><span class="hidden sm:inline">本機展示模式</span><span class="sm:hidden">本機</span>`;
-            }
-        }
-
-        window.toggleAnnouncementExpand = function() {
-            const textEl = document.getElementById('announcement-text');
-            const btn = document.getElementById('toggle-announcement-btn');
-            if (!textEl || !btn) return;
-            const isCollapsed = textEl.classList.contains('line-clamp-2');
-            if (isCollapsed) {
-                textEl.classList.remove('line-clamp-2');
-                btn.textContent = '收合公告 ▴';
-            } else {
-                textEl.classList.add('line-clamp-2');
-                btn.textContent = '展開完整公告 ▾';
-            }
-        };
 
         // ==========================================
         // RENDERING FUNCTIONS
         // ==========================================
-        function renderAll() {
+        function renderAll(skipSettingsForm = false) {
             const s = state.settings;
             const status = getGroupClosedStatus();
             const isClosed = status.isClosed;
 
-            // Update Campaign Info
-            document.getElementById('campaign-title').textContent = s.title || DEFAULT_SETTINGS.title;
-            document.getElementById('announcement-text').textContent = s.announcement || DEFAULT_SETTINGS.announcement;
-            document.getElementById('target-group-amount').textContent = `$${Number(s.targetAmount || 3000).toLocaleString()}`;
+            document.getElementById('campaign-title').textContent = s.title;
+            document.getElementById('announcement-text').textContent = s.announcement || '歡迎大家一起跟團！';
+            document.getElementById('campaign-deadline-badge').innerHTML = `<i class="fa-regular fa-clock mr-1"></i>收單截止：${formatDeadlineDisplay(s.deadline)}`;
 
             const statusBadge = document.getElementById('campaign-status-badge');
             const closedBanner = document.getElementById('closed-banner');
-            const closedTitle = document.getElementById('closed-banner-title');
-            const closedDesc = document.getElementById('closed-banner-desc');
-            const deadlineBadge = document.getElementById('campaign-deadline-badge');
-
-            deadlineBadge.innerHTML = `<i class="fa-regular fa-clock mr-1"></i>收單截止：${formatDeadlineDisplay(s.deadline)}`;
-
             if (isClosed) {
-                statusBadge.className = 'px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-extrabold bg-rose-100 text-rose-800 border border-rose-300 flex items-center gap-1.5';
-                statusBadge.innerHTML = status.isAutoExpired && !status.isManualClosed
-                    ? '<i class="fa-solid fa-hourglass-end"></i> 時間到已自動結單'
-                    : '<i class="fa-solid fa-lock"></i> 本團已結單';
+                statusBadge.className = 'px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-extrabold bg-red-100 text-red-800 border border-red-300 flex items-center gap-1.5';
+                statusBadge.innerHTML = '<i class="fa-solid fa-lock text-red-600"></i> 本團已結單';
                 closedBanner.classList.remove('hidden');
-                closedTitle.textContent = status.isAutoExpired && !status.isManualClosed
-                    ? '⏰ 收單截止時間已到，系統已自動結單！'
-                    : '🔒 本團已由主揪結單！';
-                closedDesc.textContent = '目前暫停線上新增、修改或取消訂單，如需加單或異動請直接聯繫主揪協助處理。';
+                document.getElementById('closed-banner-title').textContent = status.reason === 'expired' ? '收單時間已到，系統已自動結單！' : '本團已結單！';
             } else {
                 statusBadge.className = 'px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1.5';
                 statusBadge.innerHTML = '<i class="fa-solid fa-fire text-orange-500"></i> 熱烈開團中';
                 closedBanner.classList.add('hidden');
             }
 
-            updateCountdownUI(status);
+            updateCountdownUI();
 
-            // Calculate Group Totals
-            const totalGroupAmount = state.orders.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
+            // Progress Bar
+            const currentTotal = state.orders.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
             const target = Number(s.targetAmount) || 3000;
-            const percent = Math.min(100, Math.round((totalGroupAmount / target) * 100));
+            const pct = target > 0 ? Math.min(100, Math.round((currentTotal / target) * 100)) : 100;
 
-            document.getElementById('total-group-amount').textContent = `$${totalGroupAmount.toLocaleString()}`;
-            document.getElementById('progress-percent-text').textContent = `${percent}%`;
-            document.getElementById('progress-bar-fill').style.width = `${percent}%`;
+            document.getElementById('total-group-amount').textContent = `$${currentTotal.toLocaleString()}`;
+            document.getElementById('target-group-amount').textContent = `$${target.toLocaleString()}`;
+            document.getElementById('progress-percent-text').textContent = `${pct}%`;
+            document.getElementById('progress-bar-fill').style.width = `${pct}%`;
 
             const hintEl = document.getElementById('progress-status-hint');
-            if (totalGroupAmount >= target) {
-                hintEl.innerHTML = `<span class="text-emerald-700"><i class="fa-solid fa-circle-check mr-1"></i>太棒了！全團已達成免運門檻！</span>`;
+            if (currentTotal >= target) {
+                hintEl.className = 'mt-1.5 text-[11px] sm:text-xs font-black text-emerald-800 bg-emerald-100/90 rounded-lg sm:rounded-xl px-2.5 py-1 sm:py-1.5 text-center border border-emerald-300';
+                hintEl.innerHTML = '🎉 已達成免運成團目標！歡迎繼續加碼！';
             } else {
-                const diff = target - totalGroupAmount;
-                hintEl.textContent = `還差 $${diff.toLocaleString()} 即可達成免運門檻！`;
+                const diff = target - currentTotal;
+                hintEl.className = 'mt-1.5 text-[11px] sm:text-xs font-bold text-amber-800 bg-white/80 rounded-lg sm:rounded-xl px-2.5 py-1 sm:py-1.5 text-center border border-amber-200/60';
+                hintEl.innerHTML = `還差 <strong class="text-red-600">$${diff.toLocaleString()}</strong> 即可達成免運門檻！`;
             }
 
             document.getElementById('nav-order-count').textContent = state.orders.length;
@@ -1614,32 +1547,239 @@ function saveConfigValue(sheet, key, value) {
             updateFloatingCart();
 
             if (state.mode === 'admin') {
-                renderAdminDashboard();
+                renderAdminDashboard(skipSettingsForm);
             }
         }
 
         function renderCategoryTabs() {
-            const activeProducts = state.settings.products.filter(p => p.active !== false);
-            const categories = ['全部商品', ...new Set(activeProducts.map(p => p.category || '其他商品'))];
+            const activeProducts = (state.settings.products || []).filter(p => p.active !== false);
+            const cats = ['全部商品', ...new Set(activeProducts.map(p => p.category || '其他商品'))];
+            if (!cats.includes(state.selectedCategory)) {
+                state.selectedCategory = '全部商品';
+            }
+
             const container = document.getElementById('category-tabs');
-
-            container.innerHTML = categories.map(cat => {
-                const isSelected = state.selectedCategory === cat;
-                const isPromo = cat.includes('早鳥') || cat.includes('下殺');
-                let btnStyle = isSelected
-                    ? 'bg-red-700 text-white border-red-700 shadow-md'
-                    : isPromo
-                        ? 'bg-amber-100 text-red-800 border-amber-300 hover:bg-amber-200'
-                        : 'bg-white text-stone-700 border-amber-200 hover:bg-amber-50';
-
+            container.innerHTML = cats.map(cat => {
+                const isSelected = cat === state.selectedCategory;
+                const count = cat === '全部商品' ? activeProducts.length : activeProducts.filter(p => (p.category || '其他商品') === cat).length;
                 return `
-                    <button onclick="selectCategory('${cat}')" class="shrink-0 px-3.5 sm:px-4 py-2 rounded-2xl text-xs sm:text-sm font-black border transition-all active:scale-95 ${btnStyle}">
-                        ${isPromo ? '<i class="fa-solid fa-bolt text-orange-500 mr-1"></i>' : ''}${cat}
+                    <button onclick="selectCategory('${escapeHtml(cat)}')"
+                        class="shrink-0 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-black transition flex items-center gap-1.5 border ${
+                            isSelected
+                                ? 'bg-red-700 text-white border-red-800 shadow-sm'
+                                : 'bg-white text-stone-700 border-amber-200 hover:bg-amber-50'
+                        }">
+                        <span>${escapeHtml(cat)}</span>
+                        <span class="text-[11px] px-1.5 py-0.2 rounded-full ${isSelected ? 'bg-amber-400 text-red-950' : 'bg-amber-100 text-amber-900'}">${count}</span>
                     </button>
                 `;
             }).join('');
         }
 
+        function renderProducts() {
+            const searchInput = document.getElementById('product-search');
+            const query = (searchInput?.value || '').trim().toLowerCase();
+            const clearBtn = document.getElementById('clear-search-btn');
+            if (clearBtn) clearBtn.classList.toggle('hidden', !query);
+
+            const isClosed = getGroupClosedStatus().isClosed;
+            let list = (state.settings.products || []).filter(p => p.active !== false);
+
+            if (state.selectedCategory !== '全部商品') {
+                list = list.filter(p => (p.category || '其他商品') === state.selectedCategory);
+            }
+            if (query) {
+                list = list.filter(p =>
+                    (p.name || '').toLowerCase().includes(query) ||
+                    (p.spec || '').toLowerCase().includes(query) ||
+                    (p.dietary || '').toLowerCase().includes(query) ||
+                    (p.category || '').toLowerCase().includes(query)
+                );
+            }
+
+            const grid = document.getElementById('product-grid');
+            const emptyState = document.getElementById('empty-products-state');
+
+            if (list.length === 0) {
+                grid.innerHTML = '';
+                emptyState.classList.remove('hidden');
+                return;
+            }
+            emptyState.classList.add('hidden');
+
+            // Tally current ordered count per item across group
+            const orderedCounts = {};
+            state.orders.forEach(o => {
+                (o.items || []).forEach(it => {
+                    orderedCounts[it.productId] = (orderedCounts[it.productId] || 0) + (Number(it.qty) || 0);
+                });
+            });
+
+            grid.innerHTML = list.map(p => {
+                const qty = state.cart[p.id] || 0;
+                const saveAmt = Math.max(0, (Number(p.marketPrice) || 0) - (Number(p.groupPrice) || 0));
+                const groupSold = orderedCounts[p.id] || 0;
+                const isEarlyBird = (p.category || '').includes('早鳥') || (p.name || '').includes('早鳥');
+                const isVegan = (p.dietary || '').includes('全素');
+
+                const imageBlock = p.image ? `
+                    <div onclick="openImageLightbox('${p.id}')" class="relative aspect-4/3 w-full bg-amber-50 overflow-hidden cursor-zoom-in border-b border-amber-100 group">
+                        <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" loading="lazy" onerror="this.parentElement.style.display='none'" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
+                        <span class="absolute bottom-2 right-2 bg-stone-900/65 text-white text-[10px] font-bold px-2 py-0.5 rounded-full backdrop-blur-xs">
+                            <i class="fa-solid fa-magnifying-glass-plus mr-0.5"></i> 放大
+                        </span>
+                    </div>
+                ` : '';
+
+                return `
+                    <div class="bg-white rounded-2xl border-2 ${qty > 0 ? 'border-orange-500 ring-2 ring-orange-200' : 'border-amber-200/80'} shadow-sm hover:shadow-md transition flex flex-col justify-between overflow-hidden">
+                        <div>
+                            ${imageBlock}
+                            <div class="p-4 pb-2">
+                                <div class="flex items-center justify-between gap-1.5 mb-2">
+                                    <span class="text-[11px] font-black px-2 py-0.5 rounded-lg ${isEarlyBird ? 'bg-red-100 text-red-800 border border-red-300' : 'bg-amber-100 text-amber-900'}">
+                                        #${p.no || ''} ${escapeHtml(p.category || '')}
+                                    </span>
+                                    <div class="flex items-center gap-1 shrink-0">
+                                        ${groupSold > 0 ? `<span class="text-[11px] font-bold bg-orange-50 text-orange-700 border border-orange-200 px-2 py-0.5 rounded-full">已團 ${groupSold}</span>` : ''}
+                                        <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${isVegan ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-100 text-stone-700'}">
+                                            ${isVegan ? '全素' : '奶素'}
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <h3 class="font-black text-base text-stone-900 leading-snug mb-1.5">${escapeHtml(p.name)}</h3>
+                                <p class="text-xs text-stone-600 leading-relaxed mb-1">${escapeHtml(p.spec || '')}</p>
+                                <p class="text-[11px] text-stone-400">${escapeHtml(p.shelfLife || '')}</p>
+                                ${p.promo ? `<div class="mt-2 text-[11px] font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl px-2.5 py-1.5 leading-snug"><i class="fa-solid fa-gift mr-1"></i>${escapeHtml(p.promo)}</div>` : ''}
+                            </div>
+                        </div>
+
+                        <div class="p-4 pt-2 mt-2 border-t border-amber-100 bg-amber-50/30 flex items-center justify-between gap-2">
+                            <div>
+                                ${p.marketPrice > p.groupPrice ? `<span class="text-xs text-stone-400 line-through block">市價 $${p.marketPrice}</span>` : ''}
+                                <div class="flex items-baseline gap-1.5">
+                                    <span class="text-xl font-black text-red-700">$${p.groupPrice}</span>
+                                    ${saveAmt > 0 ? `<span class="text-[11px] font-extrabold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded-md">省$${saveAmt}</span>` : ''}
+                                </div>
+                            </div>
+
+                            ${isClosed ? `
+                                <span class="px-3 py-2 rounded-xl bg-stone-200 text-stone-500 text-xs font-bold">已結單</span>
+                            ` : `
+                                <div class="flex items-center gap-1.5 bg-white p-1 rounded-xl border border-amber-300 shadow-2xs">
+                                    <button type="button" onclick="updateCartQty('${p.id}', -1)" class="w-10 h-10 sm:w-8 sm:h-8 rounded-lg ${qty > 0 ? 'bg-amber-100 hover:bg-amber-200 text-amber-950' : 'bg-stone-100 text-stone-400'} font-black flex items-center justify-center active:scale-90 transition">
+                                        <i class="fa-solid fa-minus text-xs"></i>
+                                    </button>
+                                    <span class="w-7 text-center font-black text-sm sm:text-base ${qty > 0 ? 'text-red-700' : 'text-stone-700'}">${qty}</span>
+                                    <button type="button" onclick="updateCartQty('${p.id}', 1)" class="w-10 h-10 sm:w-8 sm:h-8 rounded-lg bg-gradient-to-br from-red-600 to-orange-600 hover:from-red-700 hover:to-orange-700 text-white font-black flex items-center justify-center active:scale-90 transition shadow-2xs">
+                                        <i class="fa-solid fa-plus text-xs"></i>
+                                    </button>
+                                </div>
+                            `}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function renderPublicActivity() {
+            const orders = state.orders;
+            const totalItems = orders.reduce((s, o) => s + (Number(o.totalQty) || 0), 0);
+            document.getElementById('public-participant-count').textContent = orders.length;
+            document.getElementById('public-total-items').textContent = totalItems;
+
+            // Bestsellers TOP 5
+            const tally = {};
+            orders.forEach(o => {
+                (o.items || []).forEach(it => {
+                    if (!tally[it.name]) tally[it.name] = 0;
+                    tally[it.name] += Number(it.qty) || 0;
+                });
+            });
+            const top5 = Object.entries(tally).sort((a, b) => b[1] - a[1]).slice(0, 5);
+            const bestList = document.getElementById('bestsellers-list');
+            if (top5.length === 0) {
+                bestList.innerHTML = `<p class="text-xs text-stone-500 py-4 text-center">尚無訂購紀錄，快來搶頭香！</p>`;
+            } else {
+                bestList.innerHTML = top5.map(([name, qty], idx) => {
+                    const medalColors = ['bg-amber-400 text-red-950', 'bg-stone-300 text-stone-800', 'bg-amber-600 text-white', 'bg-amber-100 text-amber-900', 'bg-amber-100 text-amber-900'];
+                    return `
+                        <div class="flex items-center justify-between gap-2 bg-white p-2.5 rounded-xl border border-amber-200/80 shadow-2xs">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <span class="w-6 h-6 rounded-lg ${medalColors[idx]} font-black text-xs flex items-center justify-center shrink-0">${idx + 1}</span>
+                                <span class="text-xs font-bold text-stone-800 truncate">${escapeHtml(name)}</span>
+                            </div>
+                            <span class="text-xs font-black text-orange-600 shrink-0">${qty} 件</span>
+                        </div>
+                    `;
+                }).join('');
+            }
+
+            // Public Feed (hiding contact & private notes)
+            const feed = document.getElementById('public-orders-feed');
+            if (orders.length === 0) {
+                feed.innerHTML = `
+                    <div class="text-center py-8 bg-stone-50 rounded-2xl border border-dashed border-stone-300">
+                        <p class="text-sm text-stone-500 font-medium">目前還沒有人下單，成為第一位開團先鋒吧！</p>
+                    </div>
+                `;
+            } else {
+                feed.innerHTML = orders.map(o => {
+                    const itemsSummary = (o.items || []).map(i => `${escapeHtml(i.name)} ×${i.qty}`).join('、');
+                    const timeStr = o.createdAt ? new Date(o.createdAt).toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+                    return `
+                        <div class="bg-amber-50/40 hover:bg-amber-50 rounded-2xl p-3 border border-amber-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div class="space-y-1 min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="font-black text-sm text-red-900">${escapeHtml(o.name)}</span>
+                                    ${o.dept ? `<span class="text-[11px] font-bold bg-amber-100 text-amber-900 px-2 py-0.5 rounded-md">${escapeHtml(o.dept)}</span>` : ''}
+                                    <span class="text-[11px] text-stone-400">${timeStr}</span>
+                                </div>
+                                <p class="text-xs text-stone-700 leading-relaxed">${itemsSummary}</p>
+                            </div>
+                            <div class="shrink-0 flex sm:flex-col items-center sm:items-end justify-between gap-1 pt-1 sm:pt-0 border-t sm:border-t-0 border-amber-200/50">
+                                <span class="text-xs font-bold text-stone-500">共 ${o.totalQty} 件</span>
+                                <span class="text-sm font-black text-red-700">$${(Number(o.totalAmount) || 0).toLocaleString()}</span>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            }
+        }
+
+        function updateFloatingCart() {
+            const bar = document.getElementById('floating-cart-bar');
+            const isClosed = getGroupClosedStatus().isClosed;
+            let totalQty = 0;
+            let totalPrice = 0;
+            let totalSavings = 0;
+
+            (state.settings.products || []).forEach(p => {
+                const q = state.cart[p.id] || 0;
+                if (q > 0) {
+                    totalQty += q;
+                    totalPrice += q * (Number(p.groupPrice) || 0);
+                    const save = Math.max(0, (Number(p.marketPrice) || 0) - (Number(p.groupPrice) || 0));
+                    totalSavings += q * save;
+                }
+            });
+
+            if (state.mode !== 'member' || isClosed || totalQty === 0) {
+                bar.classList.add('hidden');
+                return;
+            }
+
+            bar.classList.remove('hidden');
+            document.getElementById('cart-badge-qty').textContent = `${totalQty}件`;
+            document.getElementById('cart-total-price').textContent = `$${totalPrice.toLocaleString()}`;
+            document.getElementById('cart-savings-text').textContent = totalSavings > 0 ? `(省$${totalSavings.toLocaleString()})` : '';
+            document.getElementById('floating-checkout-label').textContent = state.editingOrderId ? '儲存修改' : '確認送出';
+        }
+
+        // ==========================================
+        // CART, CHECKOUT & ORDER LOOKUP
+        // ==========================================
         window.selectCategory = function(cat) {
             state.selectedCategory = cat;
             renderCategoryTabs();
@@ -1658,211 +1798,25 @@ function saveConfigValue(sheet, key, value) {
             renderProducts();
         };
 
-        window.renderProducts = function() {
-            const searchInput = document.getElementById('product-search').value.trim().toLowerCase();
-            const clearBtn = document.getElementById('clear-search-btn');
-            clearBtn.classList.toggle('hidden', searchInput === '');
-
-            const activeProducts = state.settings.products.filter(p => p.active !== false);
-            const filtered = activeProducts.filter(p => {
-                const matchCat = state.selectedCategory === '全部商品' || (p.category || '其他商品') === state.selectedCategory;
-                const matchSearch = !searchInput ||
-                    (p.name && p.name.toLowerCase().includes(searchInput)) ||
-                    (p.spec && p.spec.toLowerCase().includes(searchInput)) ||
-                    (p.dietary && p.dietary.toLowerCase().includes(searchInput));
-                return matchCat && matchSearch;
-            });
-
-            const grid = document.getElementById('product-grid');
-            const emptyState = document.getElementById('empty-products-state');
-
-            if (filtered.length === 0) {
-                grid.innerHTML = '';
-                emptyState.classList.remove('hidden');
-                return;
+        window.toggleAnnouncementExpand = function() {
+            const el = document.getElementById('announcement-text');
+            const btn = document.getElementById('toggle-announcement-btn');
+            const isCollapsed = el.classList.contains('line-clamp-2');
+            if (isCollapsed) {
+                el.classList.remove('line-clamp-2');
+                btn.textContent = '收合公告 ▴';
+            } else {
+                el.classList.add('line-clamp-2');
+                btn.textContent = '展開完整公告 ▾';
             }
-            emptyState.classList.add('hidden');
-
-            const isClosed = getGroupClosedStatus().isClosed;
-
-            grid.innerHTML = filtered.map(p => {
-                const qty = state.cart[p.id] || 0;
-                const saved = Math.max(0, (p.marketPrice || 0) - (p.groupPrice || 0));
-                const isEarlyBird = p.name.includes('早鳥') || (p.category && p.category.includes('早鳥'));
-                const isGiftBox = p.name.includes('禮盒') || (p.category && p.category.includes('禮盒'));
-                const isVegan = p.dietary && p.dietary.includes('全素') && !p.dietary.includes('奶素');
-                const hasImage = p.image && String(p.image).trim() !== '';
-
-                return `
-                    <div class="bg-white rounded-2xl sm:rounded-3xl border-2 ${qty > 0 ? 'border-orange-500 ring-2 ring-orange-200' : isEarlyBird ? 'border-amber-300' : 'border-amber-200/70'} shadow-sm hover:shadow-md transition-all flex flex-col justify-between overflow-hidden relative">
-                        
-                        ${hasImage ? `
-                            <div onclick="openImageLightbox('${p.id}')" class="relative w-full aspect-[4/3] bg-amber-50 overflow-hidden cursor-zoom-in group border-b border-amber-100">
-                                <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" loading="lazy" onerror="this.parentElement.style.display='none'" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
-                                <span class="absolute bottom-2 right-2 w-7 h-7 rounded-full bg-stone-900/55 text-white text-xs flex items-center justify-center backdrop-blur-2xs">
-                                    <i class="fa-solid fa-magnifying-glass-plus"></i>
-                                </span>
-                            </div>
-                        ` : ''}
-
-                        <!-- Card Top Badges -->
-                        <div class="p-3.5 sm:p-4 pb-2 space-y-2">
-                            <div class="flex items-center justify-between gap-1.5">
-                                <span class="text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-stone-100 text-stone-600">NO.${p.no}</span>
-                                <div class="flex items-center gap-1 flex-wrap justify-end">
-                                    ${isEarlyBird ? `<span class="text-[11px] font-black px-2 py-0.5 rounded-lg bg-red-600 text-white"><i class="fa-solid fa-fire mr-0.5"></i>早鳥下殺</span>` : ''}
-                                    ${isGiftBox && !isEarlyBird ? `<span class="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-amber-100 text-amber-900 border border-amber-300"><i class="fa-solid fa-gift mr-0.5"></i>禮盒</span>` : ''}
-                                    <span class="text-[11px] font-bold px-2 py-0.5 rounded-lg ${isVegan ? 'bg-emerald-100 text-emerald-800' : 'bg-orange-100 text-orange-800'}">
-                                        ${p.dietary.length > 10 ? '全素/奶素' : p.dietary}
-                                    </span>
-                                </div>
-                            </div>
-
-                            <!-- Product Title -->
-                            <h3 class="text-base font-black text-stone-900 leading-snug">
-                                ${p.name}
-                            </h3>
-
-                            <!-- Promo / Delivery Date Highlight -->
-                            ${p.promo ? `
-                                <div class="bg-rose-50 border border-rose-200 rounded-xl p-2 text-[11px] font-bold text-rose-800 leading-tight">
-                                    <i class="fa-regular fa-calendar-check mr-1 text-rose-600"></i>${p.promo}
-                                </div>
-                            ` : ''}
-
-                            <!-- Spec & Shelf Life Details -->
-                            <div class="text-xs text-stone-600 space-y-1 pt-0.5">
-                                <p class="flex items-start gap-1.5">
-                                    <i class="fa-solid fa-box-open text-amber-600 mt-0.5 shrink-0"></i>
-                                    <span>${p.spec}</span>
-                                </p>
-                                ${p.dietary.length > 10 ? `
-                                    <p class="flex items-start gap-1.5 text-[11px] text-emerald-800">
-                                        <i class="fa-solid fa-leaf text-emerald-600 mt-0.5 shrink-0"></i>
-                                        <span>${p.dietary}</span>
-                                    </p>
-                                ` : ''}
-                                <p class="flex items-start gap-1.5 text-stone-500">
-                                    <i class="fa-regular fa-hourglass-half text-amber-600 mt-0.5 shrink-0"></i>
-                                    <span>${p.shelfLife}</span>
-                                </p>
-                            </div>
-                        </div>
-
-                        <!-- Card Bottom Pricing & Stepper -->
-                        <div class="px-3.5 sm:px-4 py-3 bg-gradient-to-r from-amber-50/80 to-orange-50/60 border-t border-amber-100 flex items-center justify-between gap-2 mt-2">
-                            <div>
-                                <div class="flex items-center gap-1.5">
-                                    <span class="text-xs text-stone-400 line-through">市價 $${p.marketPrice}</span>
-                                    ${saved > 0 ? `<span class="text-[10px] font-black px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">省 $${saved}</span>` : ''}
-                                </div>
-                                <div class="flex items-baseline gap-0.5">
-                                    <span class="text-xs font-bold text-red-700">團購價 $</span>
-                                    <span class="text-2xl font-black text-red-700">${p.groupPrice}</span>
-                                </div>
-                            </div>
-
-                            <!-- Quantity Control -->
-                            ${isClosed ? `
-                                <div class="flex items-center bg-stone-100 rounded-2xl border border-stone-300 px-3 py-2 text-xs font-black text-stone-500 select-none">
-                                    <i class="fa-solid fa-lock mr-1.5"></i> 已停止點單
-                                </div>
-                            ` : `
-                                <div class="flex items-center bg-white rounded-2xl border-2 ${qty > 0 ? 'border-orange-500' : 'border-amber-300'} p-1 shadow-sm">
-                                    <button onclick="updateCartQty('${p.id}', -1)" aria-label="減少數量" class="w-10 h-10 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center text-stone-600 hover:bg-amber-100 active:scale-90 transition font-black">
-                                        <i class="fa-solid fa-minus text-xs"></i>
-                                    </button>
-                                    <span class="w-8 sm:w-8 text-center font-black text-base ${qty > 0 ? 'text-orange-600' : 'text-stone-700'}">${qty}</span>
-                                    <button onclick="updateCartQty('${p.id}', 1)" aria-label="增加數量" class="w-10 h-10 sm:w-8 sm:h-8 rounded-xl bg-orange-600 hover:bg-orange-700 text-white flex items-center justify-center active:scale-90 transition font-black shadow-sm">
-                                        <i class="fa-solid fa-plus text-xs"></i>
-                                    </button>
-                                </div>
-                            `}
-                        </div>
-                    </div>
-                `;
-            }).join('');
         };
 
-        function renderPublicActivity() {
-            const orders = state.orders;
-            document.getElementById('public-participant-count').textContent = orders.length;
-            const totalItemsCount = orders.reduce((sum, o) => sum + (Number(o.totalQty) || 0), 0);
-            document.getElementById('public-total-items').textContent = totalItemsCount;
-
-            // 1. Top 5 Bestsellers Aggregation
-            const productTally = {};
-            orders.forEach(o => {
-                (o.items || []).forEach(item => {
-                    if (!productTally[item.name]) {
-                        productTally[item.name] = 0;
-                    }
-                    productTally[item.name] += Number(item.qty) || 0;
-                });
-            });
-
-            const sortedBestsellers = Object.entries(productTally)
-                .sort((a, b) => b[1] - a[1])
-                .slice(0, 5);
-
-            const bestsellersEl = document.getElementById('bestsellers-list');
-            if (sortedBestsellers.length === 0) {
-                bestsellersEl.innerHTML = `<p class="text-xs text-stone-500 py-6 text-center">尚無訂購紀錄，快來搶頭香！</p>`;
-            } else {
-                const medals = ['bg-amber-400 text-red-950', 'bg-stone-300 text-stone-800', 'bg-amber-600 text-white', 'bg-amber-100 text-amber-900', 'bg-amber-100 text-amber-900'];
-                bestsellersEl.innerHTML = sortedBestsellers.map(([name, qty], idx) => `
-                    <div class="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl border border-amber-200/80 shadow-2xs">
-                        <div class="flex items-center gap-2 min-w-0">
-                            <span class="w-6 h-6 rounded-lg ${medals[idx]} text-xs font-black flex items-center justify-center shrink-0">${idx + 1}</span>
-                            <span class="text-xs font-bold text-stone-800 truncate">${name}</span>
-                        </div>
-                        <span class="text-xs font-black text-orange-600 shrink-0 bg-orange-50 px-2 py-0.5 rounded-lg border border-orange-200">${qty} 件</span>
-                    </div>
-                `).join('');
-            }
-
-            // 2. Public Live Order Feed (Privacy safe: hide contact & sensitive notes)
-            const feedEl = document.getElementById('public-orders-feed');
-            if (orders.length === 0) {
-                feedEl.innerHTML = `
-                    <div class="text-center py-8 bg-stone-50 rounded-2xl border border-dashed border-stone-300">
-                        <p class="text-sm text-stone-500 font-medium">目前還沒有人下單，成為第一位開團先鋒吧！</p>
-                    </div>
-                `;
-            } else {
-                feedEl.innerHTML = orders.map(o => {
-                    const timeStr = o.createdAt ? new Date(o.createdAt).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }) : '剛剛';
-                    const itemsText = (o.items || []).map(i => `<span class="inline-block bg-amber-50 border border-amber-200 text-stone-800 px-2 py-0.5 rounded-lg text-xs font-medium mr-1 mb-1">${i.name} <strong class="text-orange-600">x${i.qty}</strong></span>`).join('');
-                    return `
-                        <div class="bg-stone-50/80 hover:bg-amber-50/40 transition rounded-2xl p-3 border border-stone-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div class="space-y-1">
-                                <div class="flex items-center gap-2">
-                                    <span class="font-black text-sm text-red-900">${escapeHtml(o.name)}</span>
-                                    ${o.dept ? `<span class="text-[11px] bg-stone-200/80 text-stone-700 px-2 py-0.5 rounded-md font-bold">${escapeHtml(o.dept)}</span>` : ''}
-                                    <span class="text-[11px] text-stone-400">${timeStr}</span>
-                                </div>
-                                <div class="pt-0.5">${itemsText}</div>
-                            </div>
-                            <div class="text-right shrink-0 flex sm:flex-col items-center sm:items-end justify-between border-t sm:border-t-0 pt-1.5 sm:pt-0 border-stone-200">
-                                <span class="text-xs text-stone-500">共 ${o.totalQty} 件</span>
-                                <span class="text-base font-black text-red-700">$${Number(o.totalAmount).toLocaleString()}</span>
-                            </div>
-                        </div>
-                    `;
-                }).join('');
-            }
-        }
-
-        // ==========================================
-        // CART & MEMBER ORDERING LOGIC
-        // ==========================================
         window.updateCartQty = function(productId, delta) {
             if (getGroupClosedStatus().isClosed) {
-                showToast('⏰ 本團已結單，無法再變更購買數量！', 'warning');
+                showToast('本團已結單，無法變更數量', 'error');
                 return;
             }
-            const current = state.cart[productId] || 0;
-            const next = Math.max(0, current + delta);
+            const next = Math.max(0, (state.cart[productId] || 0) + delta);
             if (next === 0) {
                 delete state.cart[productId];
             } else {
@@ -1877,146 +1831,90 @@ function saveConfigValue(sheet, key, value) {
 
         window.clearCart = function() {
             state.cart = {};
-            state.editingOrderId = null;
             renderProducts();
             updateFloatingCart();
-            closeModal('checkout-modal');
-            showToast('已清空購物車', 'info');
+            renderCheckoutModalItems();
         };
-
-        function getCartSummary() {
-            let totalQty = 0;
-            let totalPrice = 0;
-            let totalMarket = 0;
-            const items = [];
-
-            Object.entries(state.cart).forEach(([pid, qty]) => {
-                if (qty <= 0) return;
-                const prod = state.settings.products.find(p => p.id === pid);
-                if (!prod) return;
-                const sub = prod.groupPrice * qty;
-                const marketSub = (prod.marketPrice || prod.groupPrice) * qty;
-                totalQty += qty;
-                totalPrice += sub;
-                totalMarket += marketSub;
-                items.push({
-                    productId: prod.id,
-                    no: prod.no,
-                    name: prod.name,
-                    price: prod.groupPrice,
-                    qty: qty,
-                    subtotal: sub
-                });
-            });
-
-            return {
-                items,
-                totalQty,
-                totalPrice,
-                savings: Math.max(0, totalMarket - totalPrice)
-            };
-        }
-
-        function updateFloatingCart() {
-            const summary = getCartSummary();
-            const isClosed = getGroupClosedStatus().isClosed;
-            const bar = document.getElementById('floating-cart-bar');
-
-            // Hide floating bar when in admin mode, or when group is closed, or when cart has 0 items
-            if (state.mode !== 'member' || isClosed || summary.totalQty === 0) {
-                bar.classList.add('hidden');
-                bar.style.display = 'none';
-                document.body.style.paddingBottom = '2.5rem';
-                return;
-            }
-
-            bar.classList.remove('hidden');
-            bar.style.display = 'block';
-            document.body.style.paddingBottom = '4.75rem';
-
-            document.getElementById('cart-badge-qty').textContent = `${summary.totalQty}件`;
-            document.getElementById('cart-total-price').textContent = `$${summary.totalPrice.toLocaleString()}`;
-            
-            const savingsEl = document.getElementById('cart-savings-text');
-            const checkoutBtn = document.getElementById('btn-open-checkout');
-            const checkoutLabel = document.getElementById('floating-checkout-label');
-            const checkoutIcon = document.getElementById('floating-checkout-icon');
-
-            savingsEl.className = 'text-[11px] sm:text-xs font-bold text-emerald-700 truncate';
-            checkoutBtn.disabled = false;
-            checkoutBtn.className = 'px-3.5 sm:px-6 h-9 sm:h-10 rounded-xl bg-gradient-to-r from-red-600 to-orange-600 hover:from-red-700 hover:to-orange-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-sm transition flex flex-nowrap items-center gap-1.5 shrink-0';
-            checkoutLabel.textContent = '確認送出';
-            checkoutIcon.className = 'fa-solid fa-arrow-right text-[11px]';
-            savingsEl.textContent = summary.savings > 0 ? `(省$${summary.savings.toLocaleString()})` : '';
-        }
 
         window.openCheckoutModal = function() {
             if (getGroupClosedStatus().isClosed) {
-                showToast('⏰ 本團已結單，目前暫停線上點單！', 'warning');
+                showToast('本團已結單，無法送出新訂單', 'error');
                 return;
             }
-            const summary = getCartSummary();
-            if (summary.totalQty === 0) {
-                showToast('請先在商品列表選擇欲購買的品項與數量！', 'warning');
+            const totalQty = Object.values(state.cart).reduce((a, b) => a + b, 0);
+            if (totalQty === 0) {
+                showToast('請先選擇至少 1 件商品喔！', 'info');
                 return;
             }
-
             renderCheckoutModalItems();
-
-            const editBanner = document.getElementById('editing-order-banner');
-            const submitLabel = document.getElementById('submit-btn-label');
-            if (state.editingOrderId) {
-                const existing = state.orders.find(o => o.id === state.editingOrderId);
-                editBanner.classList.remove('hidden');
-                document.getElementById('editing-order-owner').textContent = existing ? existing.name : '';
-                submitLabel.textContent = '儲存訂單修改';
-            } else {
-                editBanner.classList.add('hidden');
-                submitLabel.textContent = '確認送出團購訂單';
-            }
-
-            openModal('checkout-modal');
+            document.getElementById('checkout-modal').classList.remove('hidden');
         };
 
         function renderCheckoutModalItems() {
-            const summary = getCartSummary();
             const listEl = document.getElementById('checkout-items-list');
+            const items = [];
+            let totalQty = 0;
+            let totalPrice = 0;
+            let totalSavings = 0;
 
-            if (summary.items.length === 0) {
-                listEl.innerHTML = `<p class="text-xs text-stone-400 text-center py-4">購物車目前為空</p>`;
+            (state.settings.products || []).forEach(p => {
+                const q = state.cart[p.id] || 0;
+                if (q > 0) {
+                    const sub = q * (Number(p.groupPrice) || 0);
+                    const save = Math.max(0, (Number(p.marketPrice) || 0) - (Number(p.groupPrice) || 0)) * q;
+                    totalQty += q;
+                    totalPrice += sub;
+                    totalSavings += save;
+                    items.push({ ...p, qty: q, subtotal: sub });
+                }
+            });
+
+            if (items.length === 0) {
+                listEl.innerHTML = `<p class="text-xs text-stone-400 text-center py-4">購物車目前是空的</p>`;
             } else {
-                listEl.innerHTML = summary.items.map(item => `
+                listEl.innerHTML = items.map(it => `
                     <div class="flex items-center justify-between gap-2 bg-stone-50 p-2.5 rounded-xl border border-stone-200">
                         <div class="min-w-0 flex-1">
-                            <p class="text-xs font-black text-stone-800 truncate">${item.name}</p>
-                            <p class="text-[11px] text-stone-500">單價 $${item.price} × ${item.qty} = <strong class="text-red-700">$${item.subtotal.toLocaleString()}</strong></p>
+                            <p class="text-xs sm:text-sm font-bold text-stone-800 truncate">${escapeHtml(it.name)}</p>
+                            <p class="text-[11px] text-stone-500">$${it.groupPrice} × ${it.qty} = <strong class="text-red-700">$${it.subtotal.toLocaleString()}</strong></p>
                         </div>
                         <div class="flex items-center gap-1 shrink-0">
-                            <button onclick="updateCartQty('${item.productId}', -1)" class="w-7 h-7 rounded-lg bg-white border border-stone-300 text-stone-700 font-bold text-xs hover:bg-amber-100">-</button>
-                            <span class="w-6 text-center text-xs font-black">${item.qty}</span>
-                            <button onclick="updateCartQty('${item.productId}', 1)" class="w-7 h-7 rounded-lg bg-orange-600 text-white font-bold text-xs hover:bg-orange-700">+</button>
+                            <button type="button" onclick="updateCartQty('${it.id}', -1)" class="w-7 h-7 rounded-lg bg-white border border-stone-300 font-black text-xs">-</button>
+                            <span class="w-6 text-center text-xs font-black">${it.qty}</span>
+                            <button type="button" onclick="updateCartQty('${it.id}', 1)" class="w-7 h-7 rounded-lg bg-orange-600 text-white font-black text-xs">+</button>
                         </div>
                     </div>
                 `).join('');
             }
 
-            document.getElementById('modal-total-qty').textContent = summary.totalQty;
-            document.getElementById('modal-total-price').textContent = `$${summary.totalPrice.toLocaleString()}`;
-            document.getElementById('modal-total-savings').textContent = summary.savings > 0 ? `已為您省下 $${summary.savings.toLocaleString()}` : '已享團購優惠價';
+            document.getElementById('modal-total-qty').textContent = totalQty;
+            document.getElementById('modal-total-price').textContent = `$${totalPrice.toLocaleString()}`;
+            document.getElementById('modal-total-savings').textContent = `已為您省下 $${totalSavings.toLocaleString()}`;
+
+            const editBanner = document.getElementById('editing-order-banner');
+            const submitLabel = document.getElementById('submit-btn-label');
+            if (state.editingOrderId) {
+                editBanner.classList.remove('hidden');
+                document.getElementById('editing-order-owner').textContent = document.getElementById('order-name').value || '';
+                submitLabel.textContent = '儲存修改後的訂單';
+            } else {
+                editBanner.classList.add('hidden');
+                submitLabel.textContent = '確認送出團購訂單';
+            }
         }
 
         window.cancelEditingOrder = function() {
             state.editingOrderId = null;
-            document.getElementById('editing-order-banner').classList.add('hidden');
-            document.getElementById('submit-btn-label').textContent = '確認送出團購訂單';
-            showToast('已切換為建立新訂單', 'info');
+            renderCheckoutModalItems();
+            updateFloatingCart();
+            showToast('已切換為建立新訂單模式', 'info');
         };
 
         window.submitOrder = async function() {
             if (getGroupClosedStatus().isClosed) {
+                showToast('抱歉，收單時間已到，無法送出訂單！', 'error');
                 closeModal('checkout-modal');
-                renderAll();
-                showToast('⏰ 很抱歉，收單時間已到，系統已自動結單無法送出！', 'error');
+                renderAll(true);
                 return;
             }
 
@@ -2026,140 +1924,132 @@ function saveConfigValue(sheet, key, value) {
             const note = document.getElementById('order-note').value.trim();
 
             if (!name) {
-                showToast('請輸入訂購人姓名！', 'error');
+                showToast('請輸入「訂購人姓名」喔！', 'error');
                 document.getElementById('order-name').focus();
                 return;
             }
 
-            const summary = getCartSummary();
-            if (summary.totalQty === 0) {
-                showToast('請至少選購 1 項商品！', 'error');
+            const items = [];
+            let totalQty = 0;
+            let totalAmount = 0;
+            (state.settings.products || []).forEach(p => {
+                const q = state.cart[p.id] || 0;
+                if (q > 0) {
+                    const price = Number(p.groupPrice) || 0;
+                    items.push({
+                        productId: p.id,
+                        no: p.no,
+                        name: p.name,
+                        price,
+                        qty: q,
+                        subtotal: price * q
+                    });
+                    totalQty += q;
+                    totalAmount += price * q;
+                }
+            });
+
+            if (items.length === 0) {
+                showToast('請至少選購 1 件商品！', 'error');
                 return;
             }
 
             const btn = document.getElementById('btn-submit-order');
             btn.disabled = true;
-            btn.classList.add('opacity-60');
 
-            try {
-                if (state.editingOrderId) {
-                    const existing = state.orders.find(o => o.id === state.editingOrderId);
-                    const updatedOrder = {
-                        id: state.editingOrderId,
-                        name,
-                        dept,
-                        contact,
-                        note,
-                        items: summary.items,
-                        totalQty: summary.totalQty,
-                        totalAmount: summary.totalPrice,
-                        isPaid: existing ? !!existing.isPaid : false,
-                        isPickedUp: existing ? !!existing.isPickedUp : false,
-                        createdAt: existing ? existing.createdAt : Date.now(),
-                        updatedAt: Date.now()
-                    };
+            const isEditing = Boolean(state.editingOrderId);
+            const existingOrder = isEditing ? state.orders.find(o => o.id === state.editingOrderId) : null;
 
-                    if (state.gasUrl) {
-                        const res = await syncWithGoogleSheet({ action: 'updateOrder', order: updatedOrder }, false);
-                        if (!res) return;
-                    } else {
-                        const idx = state.orders.findIndex(o => o.id === state.editingOrderId);
-                        if (idx !== -1) state.orders[idx] = updatedOrder;
-                        saveLocalCache();
-                        renderAll();
-                    }
-                    showToast(`已成功更新「${name}」的團購訂單！`, 'success');
-                } else {
-                    const newOrder = {
-                        id: 'ord_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-                        name,
-                        dept,
-                        contact,
-                        note,
-                        items: summary.items,
-                        totalQty: summary.totalQty,
-                        totalAmount: summary.totalPrice,
-                        isPaid: false,
-                        isPickedUp: false,
-                        createdAt: Date.now(),
-                        updatedAt: Date.now()
-                    };
+            const orderObj = {
+                id: isEditing ? state.editingOrderId : 'ORD_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+                name,
+                dept,
+                contact,
+                note,
+                items,
+                totalQty,
+                totalAmount,
+                isPaid: existingOrder ? Boolean(existingOrder.isPaid) : false,
+                isPickedUp: existingOrder ? Boolean(existingOrder.isPickedUp) : false,
+                createdAt: existingOrder ? existingOrder.createdAt : Date.now(),
+                updatedAt: Date.now()
+            };
 
-                    if (state.gasUrl) {
-                        const res = await syncWithGoogleSheet({ action: 'createOrder', order: newOrder }, false);
-                        if (!res) return;
-                    } else {
-                        state.orders.unshift(newOrder);
-                        saveLocalCache();
-                        renderAll();
-                    }
-                    showToast(`感謝 ${name}！團購訂單已成功送出 🎉`, 'success');
-                }
+            if (isEditing) {
+                state.orders = state.orders.map(o => o.id === orderObj.id ? orderObj : o);
+            } else {
+                state.orders = [orderObj, ...state.orders];
+            }
 
-                // Reset cart & close modal
-                state.cart = {};
-                state.editingOrderId = null;
-                document.getElementById('order-note').value = '';
-                closeModal('checkout-modal');
-                renderProducts();
-                updateFloatingCart();
-            } catch (err) {
-                console.error(err);
-                showToast('送出訂單時發生錯誤，請稍後再試', 'error');
-            } finally {
+            saveLocalCache();
+            state.cart = {};
+            state.editingOrderId = null;
+            closeModal('checkout-modal');
+            renderAll(true);
+
+            if (state.gasUrl) {
+                showToast('正在將訂單寫入 Google 試算表...', 'info');
+                const res = await syncWithGoogleSheet({
+                    action: isEditing ? 'updateOrder' : 'createOrder',
+                    order: orderObj
+                }, false);
                 btn.disabled = false;
-                btn.classList.remove('opacity-60');
+                if (res) {
+                    showToast(isEditing ? `已成功更新「${name}」的訂單！` : `感謝 ${name} 跟團！訂單已同步至雲端！`, 'success');
+                }
+            } else {
+                btn.disabled = false;
+                showToast(isEditing ? `已更新「${name}」的訂單！` : `感謝 ${name} 跟團！訂單已建立！`, 'success');
             }
         };
 
-        // ==========================================
-        // LOOKUP & EDIT EXISTING ORDER (Member)
-        // ==========================================
         window.openLookupModal = function() {
-            openModal('lookup-modal');
-            const prefill = document.getElementById('order-name').value.trim();
-            if (prefill) {
-                document.getElementById('lookup-name-input').value = prefill;
+            document.getElementById('lookup-modal').classList.remove('hidden');
+            const currentName = document.getElementById('order-name').value.trim();
+            if (currentName) {
+                document.getElementById('lookup-name-input').value = currentName;
             }
             searchMyOrders();
         };
 
         window.searchMyOrders = function() {
-            const query = document.getElementById('lookup-name-input').value.trim().toLowerCase();
+            const q = document.getElementById('lookup-name-input').value.trim().toLowerCase();
             const container = document.getElementById('lookup-results');
             const isClosed = getGroupClosedStatus().isClosed;
 
-            const matches = query
-                ? state.orders.filter(o => o.name && o.name.toLowerCase().includes(query))
-                : state.orders.slice(0, 5);
+            if (!q) {
+                container.innerHTML = `<p class="text-xs text-stone-400 text-center py-4">請輸入姓名進行搜尋</p>`;
+                return;
+            }
 
+            const matches = state.orders.filter(o => (o.name || '').toLowerCase().includes(q));
             if (matches.length === 0) {
-                container.innerHTML = `<p class="text-xs text-stone-500 text-center py-4">找不到符合「${escapeHtml(query)}」的訂單</p>`;
+                container.innerHTML = `<p class="text-xs text-stone-500 text-center py-4">找不到「${escapeHtml(q)}」的訂購紀錄</p>`;
                 return;
             }
 
             container.innerHTML = matches.map(o => {
-                const itemsSummary = (o.items || []).map(i => `${i.name} x${i.qty}`).join('、');
+                const summary = (o.items || []).map(i => `${escapeHtml(i.name)} ×${i.qty}`).join('、');
                 return `
-                    <div class="bg-amber-50/70 border border-amber-200 rounded-2xl p-3 space-y-2">
+                    <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
                         <div class="flex items-center justify-between">
                             <div>
                                 <span class="font-black text-sm text-red-900">${escapeHtml(o.name)}</span>
-                                ${o.dept ? `<span class="text-xs text-stone-500 ml-1">(${escapeHtml(o.dept)})</span>` : ''}
+                                ${o.dept ? `<span class="text-[11px] text-stone-500 ml-1">(${escapeHtml(o.dept)})</span>` : ''}
                             </div>
-                            <span class="font-black text-sm text-red-700">$${Number(o.totalAmount).toLocaleString()}</span>
+                            <span class="font-black text-sm text-red-700">$${(Number(o.totalAmount) || 0).toLocaleString()}</span>
                         </div>
-                        <p class="text-xs text-stone-600 leading-relaxed">${itemsSummary}</p>
+                        <p class="text-xs text-stone-700 leading-relaxed">${summary}</p>
                         <div class="flex items-center justify-between pt-1 border-t border-amber-200/70">
                             <span class="text-[11px] font-bold ${o.isPaid ? 'text-emerald-700' : 'text-rose-600'}">
-                                ${o.isPaid ? '✔ 已付款' : '● 未付款'}
+                                ${o.isPaid ? '✔ 已付款' : '● 尚未付款'}
                             </span>
                             ${isClosed ? `
-                                <span class="text-[11px] font-bold text-stone-400"><i class="fa-solid fa-lock mr-1"></i>已結單無法修改</span>
+                                <span class="text-[11px] text-stone-400 font-bold">已結單無法修改</span>
                             ` : `
-                                <div class="flex gap-2">
-                                    <button onclick="deleteMyOrder('${o.id}')" class="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-bold">取消訂單</button>
-                                    <button onclick="loadOrderIntoCart('${o.id}')" class="px-3 py-1 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold">載入修改</button>
+                                <div class="flex gap-1.5">
+                                    <button onclick="loadOrderForEdit('${o.id}')" class="px-2.5 py-1 rounded-lg bg-orange-600 text-white text-xs font-bold">修改內容</button>
+                                    <button onclick="confirmMemberCancelOrder('${o.id}')" class="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 text-xs font-bold">取消訂單</button>
                                 </div>
                             `}
                         </div>
@@ -2168,80 +2058,177 @@ function saveConfigValue(sheet, key, value) {
             }).join('');
         };
 
-        window.loadOrderIntoCart = function(orderId) {
-            if (getGroupClosedStatus().isClosed) {
-                showToast('⏰ 本團已結單，無法再修改訂單！', 'warning');
-                return;
-            }
-            const target = state.orders.find(o => o.id === orderId);
-            if (!target) return;
+        window.loadOrderForEdit = function(orderId) {
+            const ord = state.orders.find(o => o.id === orderId);
+            if (!ord) return;
 
             state.cart = {};
-            (target.items || []).forEach(item => {
-                state.cart[item.productId] = item.qty;
+            (ord.items || []).forEach(it => {
+                state.cart[it.productId] = Number(it.qty) || 0;
             });
-            state.editingOrderId = target.id;
+            state.editingOrderId = ord.id;
 
-            document.getElementById('order-name').value = target.name || '';
-            document.getElementById('order-dept').value = target.dept || '';
-            document.getElementById('order-contact').value = target.contact || '';
-            document.getElementById('order-note').value = target.note || '';
+            document.getElementById('order-name').value = ord.name || '';
+            document.getElementById('order-dept').value = ord.dept || '';
+            document.getElementById('order-contact').value = ord.contact || '';
+            document.getElementById('order-note').value = ord.note || '';
 
             closeModal('lookup-modal');
             renderProducts();
             updateFloatingCart();
             openCheckoutModal();
-            showToast(`已載入「${target.name}」的訂單，修改後請點擊儲存！`, 'info');
+            showToast(`已載入「${ord.name}」的訂單，請修改後按儲存`, 'info');
         };
 
-        window.deleteMyOrder = function(orderId) {
-            if (getGroupClosedStatus().isClosed) {
-                showToast('⏰ 本團已結單，無法取消訂單！', 'warning');
-                return;
-            }
-            const target = state.orders.find(o => o.id === orderId);
-            if (!target) return;
-
-            showCustomConfirm(
-                '確定取消此筆訂單嗎？',
-                `即將刪除「${target.name}」的團購訂單（共 ${target.totalQty} 件，$${target.totalAmount}），刪除後無法復原。`,
+        window.confirmMemberCancelOrder = function(orderId) {
+            const ord = state.orders.find(o => o.id === orderId);
+            if (!ord) return;
+            openConfirmModal(
+                '確定要取消這筆訂單嗎？',
+                `將刪除「${ord.name}」（共 ${ord.totalQty} 件，合計 $${ord.totalAmount}）的團購紀錄，此動作無法復原。`,
                 async () => {
+                    state.orders = state.orders.filter(o => o.id !== orderId);
+                    saveLocalCache();
+                    renderAll(true);
+                    searchMyOrders();
                     if (state.gasUrl) {
                         await syncWithGoogleSheet({ action: 'deleteOrder', orderId }, false);
-                    } else {
-                        state.orders = state.orders.filter(o => o.id !== orderId);
-                        saveLocalCache();
-                        renderAll();
                     }
-                    searchMyOrders();
-                    showToast('已取消該筆訂單', 'info');
+                    showToast('已取消該筆訂單', 'success');
                 }
             );
         };
 
         // ==========================================
-        // MODE SWITCHING & ADMIN AUTHENTICATION
+        // SHARE MEMBER LINK MODAL
         // ==========================================
-        window.switchMode = function(mode) {
-            state.mode = mode;
-            const memberView = document.getElementById('member-view');
-            const adminView = document.getElementById('admin-view');
+        function getCleanMemberUrl() {
+            const url = new URL(window.location.href);
+            url.searchParams.set('role', 'member');
+            url.searchParams.set('v', '20261128');
+            return url.toString();
+        }
+
+        window.openShareMemberModal = function() {
+            const memberUrl = getCleanMemberUrl();
+            document.getElementById('share-member-url-input').value = memberUrl;
+
+            const deadlineText = formatDeadlineDisplay(state.settings.deadline);
+            const target = (Number(state.settings.targetAmount) || 3000).toLocaleString();
+            const inviteMsg = `🏮【寶緯粗呷粗勝團開團啦！】\n本次團購：${state.settings.title}\n⏰ 收單截止：${deadlineText}\n🚚 免運門檻：全團滿 $${target} 即享免運\n\n👇 點擊下方連結直接線上點單：\n${memberUrl}`;
+            document.getElementById('share-member-invite-text').value = inviteMsg;
+
+            const isLocal = window.location.protocol === 'file:' || window.location.hostname === 'localhost';
+            document.getElementById('share-local-file-hint').classList.toggle('hidden', !isLocal);
+
+            document.getElementById('share-member-modal').classList.remove('hidden');
+        };
+
+        window.copyShareMemberUrlOnly = function() {
+            const input = document.getElementById('share-member-url-input');
+            copyTextFallback(input.value, '已複製團員點單網址！');
+        };
+
+        window.copyShareMemberInviteText = function() {
+            const textarea = document.getElementById('share-member-invite-text');
+            copyTextFallback(textarea.value, '已複製 LINE 邀約文案與網址，快貼到群組吧！');
+        };
+
+        // ==========================================
+        // IMAGE LIGHTBOX & PRODUCT IMAGE UPLOAD
+        // ==========================================
+        window.openImageLightbox = function(productId) {
+            const prod = (state.settings.products || []).find(p => p.id === productId);
+            if (!prod || !prod.image) return;
+            document.getElementById('lightbox-img').src = prod.image;
+            document.getElementById('lightbox-title').textContent = prod.name;
+            document.getElementById('lightbox-price').textContent = `$${prod.groupPrice}`;
+            document.getElementById('image-lightbox-modal').classList.remove('hidden');
+        };
+
+        window.updateProductImagePreview = function(src) {
+            const box = document.getElementById('prod-edit-img-preview-box');
+            if (!box) return;
+            if (src && src.trim()) {
+                box.innerHTML = `<img src="${escapeHtml(src.trim())}" onerror="this.parentElement.innerHTML='<i class=\\'fa-solid fa-triangle-exclamation text-rose-500\\'></i>'" class="w-full h-full object-cover">`;
+            } else {
+                box.innerHTML = `<i class="fa-regular fa-image text-xl"></i>`;
+            }
+        };
+
+        window.clearProductEditImage = function() {
+            document.getElementById('prod-edit-image').value = '';
+            document.getElementById('prod-edit-file').value = '';
+            updateProductImagePreview('');
+        };
+
+        window.handleProductImageUpload = function(event) {
+            const file = event.target.files?.[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const img = new Image();
+                img.onload = function() {
+                    const canvas = document.createElement('canvas');
+                    let maxDim = 360;
+                    let width = img.width;
+                    let height = img.height;
+
+                    if (width > maxDim || height > maxDim) {
+                        if (width > height) {
+                            height = Math.round((height * maxDim) / width);
+                            width = maxDim;
+                        } else {
+                            width = Math.round((width * maxDim) / height);
+                            height = maxDim;
+                        }
+                    }
+                    canvas.width = width;
+                    canvas.height = height;
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0, width, height);
+
+                    // Adaptive compression so data URL stays compact (< 16,000 chars) for Google Sheets
+                    let quality = 0.72;
+                    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+                    while (dataUrl.length > 16000 && quality > 0.25) {
+                        quality -= 0.12;
+                        dataUrl = canvas.toDataURL('image/jpeg', quality);
+                    }
+
+                    document.getElementById('prod-edit-image').value = dataUrl;
+                    updateProductImagePreview(dataUrl);
+                    showToast('照片已壓縮載入，請記得按「儲存商品」！', 'success');
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        };
+
+        // ==========================================
+        // MODE SWITCHING & ADMIN AUTH
+        // ==========================================
+        window.switchMode = function(targetMode) {
+            state.mode = targetMode;
             const btnMember = document.getElementById('btn-mode-member');
             const btnAdmin = document.getElementById('btn-mode-admin');
+            const memberView = document.getElementById('member-view');
+            const adminView = document.getElementById('admin-view');
 
-            if (mode === 'member') {
-                memberView.classList.remove('hidden');
-                adminView.classList.add('hidden');
+            if (targetMode === 'member') {
                 btnMember.className = 'px-2 sm:px-4 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1 sm:gap-1.5 bg-amber-400 text-red-950 shadow whitespace-nowrap';
                 btnAdmin.className = 'px-2 sm:px-4 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1 sm:gap-1.5 text-amber-100 hover:text-white whitespace-nowrap';
-                updateFloatingCart();
+                memberView.classList.remove('hidden');
+                adminView.classList.add('hidden');
+                renderAll(true);
             } else {
-                memberView.classList.add('hidden');
-                adminView.classList.remove('hidden');
                 btnAdmin.className = 'px-2 sm:px-4 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1 sm:gap-1.5 bg-amber-400 text-red-950 shadow whitespace-nowrap';
                 btnMember.className = 'px-2 sm:px-4 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1 sm:gap-1.5 text-amber-100 hover:text-white whitespace-nowrap';
-                updateFloatingCart();
-                renderAdminDashboard();
+                memberView.classList.add('hidden');
+                adminView.classList.remove('hidden');
+                document.getElementById('floating-cart-bar').classList.add('hidden');
+                renderAdminDashboard(false);
             }
         };
 
@@ -2251,26 +2238,24 @@ function saveConfigValue(sheet, key, value) {
                 return;
             }
             document.getElementById('admin-password-input').value = '';
-            openModal('admin-auth-modal');
+            document.getElementById('admin-auth-modal').classList.remove('hidden');
             setTimeout(() => document.getElementById('admin-password-input').focus(), 100);
         };
 
         window.verifyAdminPassword = function() {
-            const input = document.getElementById('admin-password-input').value.trim();
-            const expected = String(state.settings.adminPassword || '8888');
-            if (input === expected) {
+            const entered = document.getElementById('admin-password-input').value.trim();
+            const expected = (state.settings.adminPassword || '8888').trim();
+            if (entered === expected) {
                 state.adminAuthenticated = true;
                 closeModal('admin-auth-modal');
                 switchMode('admin');
-                showToast('歡迎進入主揪管理後台！', 'success');
+                showToast('歡迎回來，主揪大人！', 'success');
             } else {
                 showToast('管理密碼錯誤，請重新輸入！', 'error');
+                document.getElementById('admin-password-input').select();
             }
         };
 
-        // ==========================================
-        // ADMIN DASHBOARD LOGIC
-        // ==========================================
         window.switchAdminTab = function(tabName) {
             state.adminTab = tabName;
             ['orders', 'summary', 'settings'].forEach(t => {
@@ -2285,12 +2270,19 @@ function saveConfigValue(sheet, key, value) {
                 }
             });
 
-            if (tabName === 'orders') renderAdminOrders();
-            if (tabName === 'summary') renderVendorSummary();
-            if (tabName === 'settings') renderAdminSettingsForm();
+            if (tabName === 'settings') {
+                renderAdminSettingsForm();
+            } else if (tabName === 'summary') {
+                renderVendorSummary();
+            } else {
+                renderAdminOrders();
+            }
         };
 
-        function renderAdminDashboard() {
+        // ==========================================
+        // ADMIN DASHBOARD & SETTINGS
+        // ==========================================
+        function renderAdminDashboard(skipSettingsForm = false) {
             const orders = state.orders;
             const totalAmount = orders.reduce((s, o) => s + (Number(o.totalAmount) || 0), 0);
             const totalQty = orders.reduce((s, o) => s + (Number(o.totalQty) || 0), 0);
@@ -2305,59 +2297,61 @@ function saveConfigValue(sheet, key, value) {
 
             renderAdminOrders();
             renderVendorSummary();
-            if (state.adminTab === 'settings') {
+            if (state.adminTab === 'settings' && !skipSettingsForm) {
                 renderAdminSettingsForm();
             }
         }
 
         window.renderAdminOrders = function() {
             const filter = document.getElementById('admin-order-filter').value;
-            let filtered = [...state.orders];
-            if (filter === 'unpaid') filtered = filtered.filter(o => !o.isPaid);
-            if (filter === 'paid') filtered = filtered.filter(o => o.isPaid);
-            if (filter === 'unpicked') filtered = filtered.filter(o => !o.isPickedUp);
+            let list = [...state.orders];
+            if (filter === 'unpaid') list = list.filter(o => !o.isPaid);
+            if (filter === 'paid') list = list.filter(o => o.isPaid);
+            if (filter === 'unpicked') list = list.filter(o => !o.isPickedUp);
 
             const container = document.getElementById('admin-orders-list');
-            if (filtered.length === 0) {
+            if (list.length === 0) {
                 container.innerHTML = `<div class="text-center py-10 text-stone-400 text-sm bg-stone-50 rounded-2xl border border-dashed border-stone-300">目前沒有符合篩選條件的訂單</div>`;
                 return;
             }
 
-            container.innerHTML = filtered.map(o => {
-                const itemsHtml = (o.items || []).map(i => `<span class="inline-block bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg text-xs text-stone-800 mr-1.5 mb-1">${i.name} <strong class="text-red-700">x${i.qty}</strong> ($${i.subtotal})</span>`).join('');
+            container.innerHTML = list.map(o => {
+                const itemsHtml = (o.items || []).map(i => `<span class="inline-block bg-amber-50 border border-amber-200 text-stone-800 px-2 py-0.5 rounded-lg text-xs mr-1.5 mb-1">${escapeHtml(i.name)} ×<strong>${i.qty}</strong></span>`).join('');
                 return `
-                    <div class="border-2 ${o.isPaid ? 'border-emerald-200 bg-emerald-50/20' : 'border-amber-200 bg-white'} rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition">
-                        <div class="space-y-1.5 flex-1">
+                    <div class="p-4 rounded-2xl border-2 ${o.isPaid ? 'border-emerald-200 bg-emerald-50/20' : 'border-stone-200 bg-white'} shadow-2xs space-y-2.5">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                             <div class="flex flex-wrap items-center gap-2">
-                                <span class="text-base font-black text-stone-900">${escapeHtml(o.name)}</span>
-                                ${o.dept ? `<span class="text-xs font-bold px-2 py-0.5 rounded-md bg-stone-200 text-stone-700">${escapeHtml(o.dept)}</span>` : ''}
-                                ${o.contact ? `<span class="text-xs text-stone-500"><i class="fa-solid fa-phone text-[10px] mr-1"></i>${escapeHtml(o.contact)}</span>` : ''}
+                                <span class="font-black text-base text-red-950">${escapeHtml(o.name)}</span>
+                                ${o.dept ? `<span class="text-xs font-bold bg-amber-100 text-amber-900 px-2 py-0.5 rounded-md">${escapeHtml(o.dept)}</span>` : ''}
+                                ${o.contact ? `<span class="text-xs text-stone-500"><i class="fa-solid fa-phone mr-1"></i>${escapeHtml(o.contact)}</span>` : ''}
                             </div>
-                            <div class="pt-0.5">${itemsHtml}</div>
-                            ${o.note ? `<p class="text-xs text-orange-800 bg-orange-50 px-2.5 py-1 rounded-lg border border-orange-200 inline-block"><i class="fa-regular fa-comment-dots mr-1"></i>備註：${escapeHtml(o.note)}</p>` : ''}
+                            <div class="flex items-center gap-2">
+                                <span class="text-xs text-stone-500">共 ${o.totalQty} 件</span>
+                                <span class="text-lg font-black text-red-700">$${(Number(o.totalAmount) || 0).toLocaleString()}</span>
+                            </div>
                         </div>
 
-                        <div class="flex flex-wrap items-center justify-between lg:justify-end gap-3 border-t lg:border-t-0 pt-3 lg:pt-0 border-stone-200 shrink-0">
-                            <div class="text-left lg:text-right mr-2">
-                                <span class="text-xs text-stone-500 block">共 ${o.totalQty} 件</span>
-                                <span class="text-xl font-black text-red-700">$${Number(o.totalAmount).toLocaleString()}</span>
+                        <div class="pt-1">${itemsHtml}</div>
+
+                        ${o.note ? `<p class="text-xs text-orange-800 bg-orange-50 px-3 py-1.5 rounded-xl border border-orange-200"><i class="fa-solid fa-note-sticky mr-1"></i>備註：${escapeHtml(o.note)}</p>` : ''}
+
+                        <div class="pt-2 border-t border-stone-200/80 flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex flex-wrap gap-2">
+                                <button onclick="toggleOrderFlag('${o.id}', 'isPaid')" class="px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 ${
+                                    o.isPaid ? 'bg-emerald-600 text-white shadow-2xs' : 'bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200'
+                                }">
+                                    <i class="fa-solid ${o.isPaid ? 'fa-circle-check' : 'fa-clock'}"></i>
+                                    ${o.isPaid ? '已收款' : '未付款（點擊標記已收）'}
+                                </button>
+                                <button onclick="toggleOrderFlag('${o.id}', 'isPickedUp')" class="px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 ${
+                                    o.isPickedUp ? 'bg-sky-600 text-white shadow-2xs' : 'bg-stone-100 text-stone-700 border border-stone-300 hover:bg-stone-200'
+                                }">
+                                    <i class="fa-solid ${o.isPickedUp ? 'fa-box-open' : 'fa-box'}"></i>
+                                    ${o.isPickedUp ? '已領取' : '未取貨'}
+                                </button>
                             </div>
-
-                            <!-- Paid Toggle Button -->
-                            <button onclick="toggleOrderFlag('${o.id}', 'isPaid')" class="px-3.5 py-2 rounded-xl text-xs font-black border transition flex items-center gap-1.5 ${o.isPaid ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs' : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'}">
-                                <i class="fa-solid ${o.isPaid ? 'fa-circle-check' : 'fa-circle-exclamation'}"></i>
-                                ${o.isPaid ? '已收款' : '未付款'}
-                            </button>
-
-                            <!-- Picked Up Toggle Button -->
-                            <button onclick="toggleOrderFlag('${o.id}', 'isPickedUp')" class="px-3.5 py-2 rounded-xl text-xs font-black border transition flex items-center gap-1.5 ${o.isPickedUp ? 'bg-blue-600 text-white border-blue-700 shadow-xs' : 'bg-stone-100 text-stone-700 border-stone-300 hover:bg-stone-200'}">
-                                <i class="fa-solid ${o.isPickedUp ? 'fa-box-check' : 'fa-box'}"></i>
-                                ${o.isPickedUp ? '已發貨/取貨' : '未取貨'}
-                            </button>
-
-                            <!-- Delete Order Button -->
-                            <button onclick="adminDeleteOrder('${o.id}')" title="刪除此訂單" class="w-9 h-9 rounded-xl bg-stone-100 hover:bg-rose-100 text-stone-500 hover:text-rose-700 flex items-center justify-center transition">
-                                <i class="fa-solid fa-trash-can text-xs"></i>
+                            <button onclick="confirmAdminDeleteOrder('${o.id}')" class="px-3 py-1.5 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 transition">
+                                <i class="fa-solid fa-trash-can mr-1"></i>刪除
                             </button>
                         </div>
                     </div>
@@ -2366,392 +2360,221 @@ function saveConfigValue(sheet, key, value) {
         };
 
         window.toggleOrderFlag = async function(orderId, field) {
-            const target = state.orders.find(o => o.id === orderId);
-            if (!target) return;
-            const nextVal = !target[field];
-            target[field] = nextVal;
+            const ord = state.orders.find(o => o.id === orderId);
+            if (!ord) return;
+            ord[field] = !ord[field];
             saveLocalCache();
-            renderAll();
-
+            renderAdminDashboard(true);
             if (state.gasUrl) {
-                await syncWithGoogleSheet({ action: 'toggleFlag', orderId, field, value: nextVal }, true);
+                await syncWithGoogleSheet({
+                    action: 'toggleFlag',
+                    orderId,
+                    field,
+                    value: ord[field]
+                }, true);
             }
-            showToast(field === 'isPaid' ? (nextVal ? '已標記為「已收款」' : '已改回「未付款」') : (nextVal ? '已標記為「已發貨/取貨」' : '已改回「未取貨」'), 'success');
         };
 
-        window.adminDeleteOrder = function(orderId) {
-            const target = state.orders.find(o => o.id === orderId);
-            if (!target) return;
-            showCustomConfirm(
-                '確定刪除此團員訂單？',
-                `即將刪除「${target.name}」的訂單（$${target.totalAmount}），刪除後無法復原。`,
+        window.confirmAdminDeleteOrder = function(orderId) {
+            const ord = state.orders.find(o => o.id === orderId);
+            if (!ord) return;
+            openConfirmModal(
+                '確定要刪除此筆團員訂單？',
+                `即將刪除「${ord.name}」（$${ord.totalAmount}）的訂單紀錄。`,
                 async () => {
+                    state.orders = state.orders.filter(o => o.id !== orderId);
+                    saveLocalCache();
+                    renderAll(true);
                     if (state.gasUrl) {
                         await syncWithGoogleSheet({ action: 'deleteOrder', orderId }, false);
-                    } else {
-                        state.orders = state.orders.filter(o => o.id !== orderId);
-                        saveLocalCache();
-                        renderAll();
                     }
-                    showToast('已刪除該筆訂單', 'info');
+                    showToast('已刪除該筆訂單', 'success');
                 }
             );
         };
 
         window.renderVendorSummary = function() {
-            const showZero = document.getElementById('show-zero-items').checked;
-            const tallyMap = {};
-
+            const showZero = document.getElementById('show-zero-items')?.checked;
+            const counts = {};
             state.orders.forEach(o => {
-                (o.items || []).forEach(item => {
-                    const key = item.productId || item.name;
-                    if (!tallyMap[key]) {
-                        tallyMap[key] = { qty: 0, amount: 0, name: item.name, price: item.price };
-                    }
-                    tallyMap[key].qty += Number(item.qty) || 0;
-                    tallyMap[key].amount += Number(item.subtotal) || 0;
+                (o.items || []).forEach(it => {
+                    counts[it.productId] = (counts[it.productId] || 0) + (Number(it.qty) || 0);
                 });
             });
 
-            let rows = state.settings.products.map(p => {
-                const stat = tallyMap[p.id] || tallyMap[p.name] || { qty: 0, amount: 0 };
-                return {
-                    ...p,
-                    orderedQty: stat.qty,
-                    orderedAmount: stat.amount
-                };
-            });
-
-            if (!showZero) {
-                rows = rows.filter(r => r.orderedQty > 0);
-            }
+            let totalQty = 0;
+            let totalAmount = 0;
+            const rows = (state.settings.products || []).map(p => {
+                const qty = counts[p.id] || 0;
+                const sub = qty * (Number(p.groupPrice) || 0);
+                totalQty += qty;
+                totalAmount += sub;
+                return { ...p, qty, sub };
+            }).filter(r => showZero || r.qty > 0);
 
             const tbody = document.getElementById('vendor-summary-tbody');
             if (rows.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="6" class="py-8 text-center text-stone-400">目前尚無任何訂購數量</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="6" class="py-8 text-center text-stone-400">目前尚無訂購數量</td></tr>`;
             } else {
                 tbody.innerHTML = rows.map(r => `
-                    <tr class="${r.orderedQty > 0 ? 'bg-white font-medium' : 'bg-stone-50/60 text-stone-400'}">
-                        <td class="py-3 px-3 font-bold">${r.no}</td>
-                        <td class="py-3 px-3 font-bold text-stone-900">${r.name}</td>
-                        <td class="py-3 px-3 text-xs text-stone-500">${r.spec} (${r.dietary.length > 8 ? '全素/奶素' : r.dietary})</td>
-                        <td class="py-3 px-3 text-right">$${r.groupPrice}</td>
-                        <td class="py-3 px-3 text-center">
-                            <span class="px-2.5 py-0.5 rounded-lg font-black ${r.orderedQty > 0 ? 'bg-orange-100 text-orange-700' : 'bg-stone-100 text-stone-400'}">
-                                ${r.orderedQty}
-                            </span>
-                        </td>
-                        <td class="py-3 px-3 text-right font-black ${r.orderedQty > 0 ? 'text-red-700' : 'text-stone-400'}">$${r.orderedAmount.toLocaleString()}</td>
+                    <tr class="${r.qty > 0 ? 'bg-white' : 'bg-stone-50/60 text-stone-400'}">
+                        <td class="py-3 px-3 font-bold">${r.no || '-'}</td>
+                        <td class="py-3 px-3 font-black text-stone-800">${escapeHtml(r.name)}</td>
+                        <td class="py-3 px-3 text-xs text-stone-500">${escapeHtml(r.spec || '')} (${escapeHtml(r.dietary || '')})</td>
+                        <td class="py-3 px-3 text-right font-bold">$${r.groupPrice}</td>
+                        <td class="py-3 px-3 text-center"><span class="px-2.5 py-0.5 rounded-full font-black ${r.qty > 0 ? 'bg-orange-100 text-orange-800' : 'bg-stone-100 text-stone-400'}">${r.qty}</span></td>
+                        <td class="py-3 px-3 text-right font-black text-red-700">$${r.sub.toLocaleString()}</td>
                     </tr>
                 `).join('');
             }
 
-            const grandQty = rows.reduce((s, r) => s + r.orderedQty, 0);
-            const grandAmt = rows.reduce((s, r) => s + r.orderedAmount, 0);
-            document.getElementById('summary-foot-qty').textContent = `${grandQty} 件`;
-            document.getElementById('summary-foot-amount').textContent = `$${grandAmt.toLocaleString()}`;
+            document.getElementById('summary-foot-qty').textContent = `${totalQty} 件`;
+            document.getElementById('summary-foot-amount').textContent = `$${totalAmount.toLocaleString()}`;
         };
 
         window.copyVendorOrderText = function() {
-            const tallyMap = {};
+            const counts = {};
             state.orders.forEach(o => {
-                (o.items || []).forEach(item => {
-                    const key = item.productId || item.name;
-                    if (!tallyMap[key]) tallyMap[key] = 0;
-                    tallyMap[key] += Number(item.qty) || 0;
+                (o.items || []).forEach(it => {
+                    counts[it.productId] = (counts[it.productId] || 0) + (Number(it.qty) || 0);
                 });
             });
 
-            const lines = [`【寶緯粗呷粗勝團｜叫貨明細單】`, `團購主題：${state.settings.title}`, `--------------------------------`];
+            let lines = [`【${state.settings.title}】廠商叫貨單`];
             let totalQty = 0;
             let totalAmt = 0;
-
-            state.settings.products.forEach(p => {
-                const q = tallyMap[p.id] || tallyMap[p.name] || 0;
+            (state.settings.products || []).forEach(p => {
+                const q = counts[p.id] || 0;
                 if (q > 0) {
-                    const sub = q * p.groupPrice;
+                    const sub = q * (Number(p.groupPrice) || 0);
                     totalQty += q;
                     totalAmt += sub;
-                    lines.push(`${p.no}. ${p.name} x ${q}（$${sub.toLocaleString()}）`);
+                    lines.push(`• ${p.name}：${q} 件 ($${sub.toLocaleString()})`);
                 }
             });
 
             if (totalQty === 0) {
-                showToast('目前尚無訂購商品可複製！', 'warning');
+                showToast('目前還沒有任何訂購數量可複製喔！', 'info');
                 return;
             }
-
-            lines.push(`--------------------------------`);
-            lines.push(`總計數量：${totalQty} 件`);
-            lines.push(`總計金額：$${totalAmt.toLocaleString()}`);
-
-            copyTextToClipboard(lines.join('\n'), '已複製廠商 LINE 叫貨單到剪貼簿！');
+            lines.push(`------------------------`);
+            lines.push(`總計：${totalQty} 件，總金額 $${totalAmt.toLocaleString()}`);
+            copyTextFallback(lines.join('\n'), '已複製 LINE 廠商叫貨單！');
         };
 
         window.exportCSV = function() {
-            const headers = ['訂單編號', '訂購人姓名', '部門/組別', '聯絡方式', '訂購品項明細', '總件數', '應付金額', '付款狀態', '取貨狀態', '備註'];
-            const csvRows = [headers.join(',')];
-
+            let csv = '\uFEFF訂購人,部門,聯絡方式,訂購明細,總件數,總金額,付款狀態,取貨狀態,備註\n';
             state.orders.forEach(o => {
-                const itemsStr = (o.items || []).map(i => `${i.name}x${i.qty}`).join(' / ');
+                const detail = (o.items || []).map(i => `${i.name}x${i.qty}`).join(' / ');
                 const row = [
-                    o.id,
-                    `"${(o.name || '').replace(/"/g, '""')}"`,
-                    `"${(o.dept || '').replace(/"/g, '""')}"`,
-                    `"${(o.contact || '').replace(/"/g, '""')}"`,
-                    `"${itemsStr.replace(/"/g, '""')}"`,
-                    o.totalQty,
-                    o.totalAmount,
+                    o.name, o.dept || '', o.contact || '', detail,
+                    o.totalQty, o.totalAmount,
                     o.isPaid ? '已付款' : '未付款',
                     o.isPickedUp ? '已取貨' : '未取貨',
-                    `"${(o.note || '').replace(/"/g, '""')}"`
-                ];
-                csvRows.push(row.join(','));
+                    o.note || ''
+                ].map(v => `"${String(v).replace(/"/g, '""')}"`).join(',');
+                csv += row + '\n';
             });
 
-            const blob = new Blob(['\uFEFF' + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `寶緯粗呷粗勝團_團購總表_${new Date().toISOString().slice(0, 10)}.csv`;
+            a.download = `寶緯粗呷粗勝團_訂單總表_${new Date().toISOString().slice(0, 10)}.csv`;
             a.click();
             URL.revokeObjectURL(url);
-            showToast('已匯出 Excel/CSV 團購總表！', 'success');
+            showToast('已匯出 Excel/CSV 訂單總表！', 'success');
         };
 
-        // ==========================================
-        // ADMIN SETTINGS & CATALOG MANAGEMENT
-        // ==========================================
         function renderAdminSettingsForm() {
             const s = state.settings;
             document.getElementById('edit-gas-url').value = state.gasUrl || '';
             document.getElementById('edit-campaign-title').value = s.title || '';
             document.getElementById('edit-campaign-status').value = s.status || 'open';
-            document.getElementById('edit-campaign-deadline').value = formatToDatetimeLocalValue(s.deadline);
-            document.getElementById('edit-campaign-target').value = s.targetAmount || 3000;
+            document.getElementById('edit-campaign-deadline').value = s.deadline || '';
+            document.getElementById('edit-campaign-target').value = s.targetAmount ?? 3000;
             document.getElementById('edit-admin-password').value = s.adminPassword || '8888';
             document.getElementById('edit-campaign-announcement').value = s.announcement || '';
 
-            document.getElementById('admin-product-count').textContent = s.products.length;
+            const closedInfo = getGroupClosedStatus();
+            const pill = document.getElementById('admin-live-status-pill');
+            if (closedInfo.isClosed) {
+                pill.innerHTML = `<span class="w-2 h-2 rounded-full bg-red-500"></span><span>目前狀態：已結單鎖定中</span>`;
+            } else {
+                pill.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500"></span><span>目前狀態：開放點單中</span>`;
+            }
+
+            const products = s.products || [];
+            document.getElementById('admin-product-count').textContent = products.length;
             const tbody = document.getElementById('admin-products-tbody');
-            tbody.innerHTML = s.products.map(p => `
-                <tr class="${p.active === false ? 'bg-stone-100 opacity-60' : 'bg-white'}">
-                    <td class="py-2.5 px-3 font-bold">${p.no}</td>
-                    <td class="py-2.5 px-3">
-                        ${p.image ? `<img src="${escapeHtml(p.image)}" alt="" class="w-10 h-10 rounded-lg object-cover border border-amber-200">` : `<div class="w-10 h-10 rounded-lg bg-stone-100 border border-stone-200 flex items-center justify-center text-stone-400 text-xs"><i class="fa-regular fa-image"></i></div>`}
-                    </td>
-                    <td class="py-2.5 px-3">
-                        <button onclick="toggleProductActive('${p.id}')" class="px-2 py-0.5 rounded-lg text-[11px] font-black border ${p.active !== false ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-stone-200 text-stone-600 border-stone-300'}">
-                            ${p.active !== false ? '上架中' : '已下架'}
-                        </button>
-                    </td>
-                    <td class="py-2.5 px-3 text-xs text-stone-600">${p.category || '-'}</td>
-                    <td class="py-2.5 px-3 font-bold text-stone-900">${p.name}</td>
-                    <td class="py-2.5 px-3 text-xs">
-                        <span class="line-through text-stone-400 mr-1">$${p.marketPrice}</span>
-                        <strong class="text-red-700 text-sm">$${p.groupPrice}</strong>
-                    </td>
-                    <td class="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
-                        <button onclick="openProductModal('${p.id}')" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold">編輯</button>
-                        <button onclick="deleteProduct('${p.id}')" class="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-bold">刪除</button>
-                    </td>
-                </tr>
-            `).join('');
+            tbody.innerHTML = products.map(p => {
+                const isActive = p.active !== false;
+                return `
+                    <tr class="${isActive ? 'bg-white' : 'bg-stone-100 opacity-60'}">
+                        <td class="py-2.5 px-3 font-bold">${p.no || '-'}</td>
+                        <td class="py-2.5 px-3">
+                            ${p.image
+                                ? `<img src="${escapeHtml(p.image)}" class="w-10 h-10 rounded-lg object-cover border border-amber-200">`
+                                : `<div class="w-10 h-10 rounded-lg bg-stone-100 border border-stone-200 flex items-center justify-center text-stone-400 text-xs"><i class="fa-regular fa-image"></i></div>`
+                            }
+                        </td>
+                        <td class="py-2.5 px-3">
+                            <button onclick="toggleProductActive('${p.id}')" class="px-2 py-0.5 rounded-full text-[11px] font-black ${isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-stone-600'}">
+                                ${isActive ? '上架中' : '已下架'}
+                            </button>
+                        </td>
+                        <td class="py-2.5 px-3 text-xs text-stone-500">${escapeHtml(p.category || '')}</td>
+                        <td class="py-2.5 px-3 font-bold text-stone-800">${escapeHtml(p.name)}</td>
+                        <td class="py-2.5 px-3 text-xs">
+                            <span class="text-stone-400 line-through mr-1">$${p.marketPrice}</span>
+                            <strong class="text-red-700 text-sm">$${p.groupPrice}</strong>
+                        </td>
+                        <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                            <button onclick="openProductModal('${p.id}')" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold mr-1">編輯</button>
+                            <button onclick="confirmDeleteProduct('${p.id}')" class="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 text-xs font-bold">刪除</button>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
         }
 
-        window.openProductModal = function(prodId = null) {
-            const titleEl = document.getElementById('product-modal-title');
-            const fileInput = document.getElementById('prod-edit-file');
-            if (fileInput) fileInput.value = '';
-            if (prodId) {
-                const p = state.settings.products.find(item => item.id === prodId);
-                if (!p) return;
-                titleEl.textContent = '編輯商品資訊';
-                document.getElementById('prod-edit-id').value = p.id;
-                document.getElementById('prod-edit-no').value = p.no;
-                document.getElementById('prod-edit-category').value = p.category || '';
-                document.getElementById('prod-edit-name').value = p.name || '';
-                document.getElementById('prod-edit-image').value = p.image || '';
-                updateProductImagePreview(p.image || '');
-                document.getElementById('prod-edit-market').value = p.marketPrice || '';
-                document.getElementById('prod-edit-price').value = p.groupPrice || '';
-                document.getElementById('prod-edit-dietary').value = p.dietary || '';
-                document.getElementById('prod-edit-spec').value = p.spec || '';
-                document.getElementById('prod-edit-shelf').value = p.shelfLife || '';
-                document.getElementById('prod-edit-promo').value = p.promo || '';
-            } else {
-                titleEl.textContent = '新增團購商品';
-                document.getElementById('prod-edit-id').value = '';
-                document.getElementById('prod-edit-no').value = state.settings.products.length + 1;
-                document.getElementById('prod-edit-category').value = '經典袋裝系列';
-                document.getElementById('prod-edit-name').value = '';
-                document.getElementById('prod-edit-image').value = '';
-                updateProductImagePreview('');
-                document.getElementById('prod-edit-market').value = '';
-                document.getElementById('prod-edit-price').value = '';
-                document.getElementById('prod-edit-dietary').value = '奶素';
-                document.getElementById('prod-edit-spec').value = '200g/袋';
-                document.getElementById('prod-edit-shelf').value = '保存期限：90天';
-                document.getElementById('prod-edit-promo').value = '';
-            }
-            openModal('product-edit-modal');
+        window.openGasGuideModal = function() {
+            document.getElementById('gas-backend-code-block').textContent = GAS_BACKEND_TEMPLATE;
+            document.getElementById('gas-guide-modal').classList.remove('hidden');
         };
 
-        window.updateProductImagePreview = function(src) {
-            const box = document.getElementById('prod-edit-img-preview-box');
-            if (!box) return;
-            const trimmed = (src || '').trim();
-            if (!trimmed) {
-                box.innerHTML = '<i class="fa-regular fa-image text-xl"></i>';
+        window.copyGasBackendCode = function() {
+            copyTextFallback(GAS_BACKEND_TEMPLATE, '已複製 Google Apps Script 後端程式碼！');
+        };
+
+        window.saveAndTestGasUrl = async function() {
+            const url = document.getElementById('edit-gas-url').value.trim();
+            if (!url || !url.startsWith('https://script.google.com/')) {
+                showToast('請輸入正確的 Google Apps Script 部署網址（https://script.google.com/.../exec）', 'error');
                 return;
             }
-            box.innerHTML = `<img src="${escapeHtml(trimmed)}" alt="預覽" onerror="this.parentElement.innerHTML='<i class=\\'fa-solid fa-triangle-exclamation text-rose-500\\'></i>'" class="w-full h-full object-cover">`;
-        };
-
-        window.clearProductEditImage = function() {
-            document.getElementById('prod-edit-image').value = '';
-            const fileInput = document.getElementById('prod-edit-file');
-            if (fileInput) fileInput.value = '';
-            updateProductImagePreview('');
-        };
-
-        window.handleProductImageUpload = function(event) {
-            const file = event.target.files && event.target.files[0];
-            if (!file) return;
-            const reader = new FileReader();
-            reader.onload = function(e) {
-                const img = new Image();
-                img.onload = function() {
-                    // Auto-compress to max 360px JPEG so even multiple product photos fit safely within Google Sheets' cell limit
-                    const maxDim = 360;
-                    let w = img.width;
-                    let h = img.height;
-                    if (w > maxDim || h > maxDim) {
-                        if (w > h) {
-                            h = Math.round((h * maxDim) / w);
-                            w = maxDim;
-                        } else {
-                            w = Math.round((w * maxDim) / h);
-                            h = maxDim;
-                        }
-                    }
-                    const canvas = document.createElement('canvas');
-                    canvas.width = w;
-                    canvas.height = h;
-                    const ctx = canvas.getContext('2d');
-                    ctx.drawImage(img, 0, 0, w, h);
-
-                    // Iteratively compress to guarantee each photo stays <= 16,000 chars
-                    let quality = 0.62;
-                    let compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-                    while (compressedDataUrl.length > 16000 && quality > 0.22) {
-                        quality -= 0.1;
-                        compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-                    }
-                    if (compressedDataUrl.length > 16000) {
-                        const scale = 0.65;
-                        canvas.width = Math.round(w * scale);
-                        canvas.height = Math.round(h * scale);
-                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                        compressedDataUrl = canvas.toDataURL('image/jpeg', 0.5);
-                    }
-
-                    document.getElementById('prod-edit-image').value = compressedDataUrl;
-                    updateProductImagePreview(compressedDataUrl);
-                    showToast('照片已最佳化壓縮完成，請點擊「儲存商品」！', 'success');
-                };
-                img.src = e.target.result;
-            };
-            reader.readAsDataURL(file);
-        };
-
-        window.openImageLightbox = function(prodId) {
-            const p = state.settings.products.find(item => item.id === prodId);
-            if (!p || !p.image) return;
-            document.getElementById('lightbox-img').src = p.image;
-            document.getElementById('lightbox-title').textContent = p.name;
-            document.getElementById('lightbox-price').textContent = `團購價 $${p.groupPrice}`;
-            openModal('image-lightbox-modal');
-        };
-
-        window.saveProductForm = async function() {
-            const id = document.getElementById('prod-edit-id').value;
-            const name = document.getElementById('prod-edit-name').value.trim();
-            const groupPrice = Number(document.getElementById('prod-edit-price').value);
-            if (!name || !groupPrice) {
-                showToast('請填寫商品名稱與團購優惠價！', 'error');
-                return;
+            state.gasUrl = url;
+            localStorage.setItem(GAS_URL_STORAGE_KEY, url);
+            updateConnectionBadge('connecting');
+            showToast('正在測試連線至 Google 試算表...', 'info');
+            const res = await syncWithGoogleSheet({ action: 'getAll' }, false);
+            if (res) {
+                startPollingLoop();
+                showToast('Google 試算表連線成功！已開啟即時雲端同步！', 'success');
             }
-
-            const newProd = {
-                id: id || 'p_' + Date.now(),
-                no: Number(document.getElementById('prod-edit-no').value) || state.settings.products.length + 1,
-                category: document.getElementById('prod-edit-category').value.trim() || '精選商品',
-                name,
-                image: document.getElementById('prod-edit-image').value.trim(),
-                marketPrice: Number(document.getElementById('prod-edit-market').value) || groupPrice,
-                groupPrice,
-                dietary: document.getElementById('prod-edit-dietary').value.trim() || '奶素',
-                spec: document.getElementById('prod-edit-spec').value.trim() || '',
-                shelfLife: document.getElementById('prod-edit-shelf').value.trim() || '',
-                promo: document.getElementById('prod-edit-promo').value.trim() || '',
-                active: true
-            };
-
-            if (id) {
-                const idx = state.settings.products.findIndex(p => p.id === id);
-                if (idx !== -1) state.settings.products[idx] = { ...state.settings.products[idx], ...newProd };
-            } else {
-                state.settings.products.push(newProd);
-            }
-
-            saveLocalCache();
-            closeModal('product-edit-modal');
-            renderAll();
-            if (state.gasUrl) {
-                showToast('正在將商品與照片同步至 Google 試算表...', 'info');
-                const res = await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, false);
-                if (!res) {
-                    showToast('照片同步至 Google 試算表失敗（可能檔案過大），請改用精簡照片或圖片網址', 'error');
-                    return;
-                }
-            }
-            showToast(`已成功儲存並同步商品「${name}」`, 'success');
         };
 
-        window.deleteProduct = function(prodId) {
-            const target = state.settings.products.find(p => p.id === prodId);
-            if (!target) return;
-            showCustomConfirm(
-                '確定刪除此商品？',
-                `即將從目錄中移除「${target.name}」。`,
-                async () => {
-                    state.settings.products = state.settings.products.filter(p => p.id !== prodId);
-                    saveLocalCache();
-                    renderAll();
-                    if (state.gasUrl) {
-                        await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, true);
-                    }
-                    showToast('已刪除該商品', 'info');
-                }
-            );
-        };
-
-        window.toggleProductActive = async function(prodId) {
-            const target = state.settings.products.find(p => p.id === prodId);
-            if (!target) return;
-            target.active = target.active === false ? true : false;
-            saveLocalCache();
-            renderAll();
-            if (state.gasUrl) {
-                await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, true);
-            }
-            showToast(target.active ? `已將「${target.name}」上架` : `已將「${target.name}」下架`, 'info');
+        window.clearGasUrl = function() {
+            state.gasUrl = '';
+            localStorage.removeItem(GAS_URL_STORAGE_KEY);
+            document.getElementById('edit-gas-url').value = '';
+            if (pollingTimer) clearInterval(pollingTimer);
+            updateConnectionBadge('offline');
+            showToast('已清除自訂試算表網址', 'info');
         };
 
         window.setQuickDeadline = function(preset) {
             const input = document.getElementById('edit-campaign-deadline');
-            if (!input) return;
             if (preset === 'clear') {
                 input.value = '';
                 return;
@@ -2766,14 +2589,20 @@ function saveConfigValue(sheet, key, value) {
                 d.setDate(d.getDate() + 3);
                 d.setHours(23, 59, 0, 0);
             }
-            input.value = formatToDatetimeLocalValue(d.toISOString());
+            const yyyy = d.getFullYear();
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
+            const dd = String(d.getDate()).padStart(2, '0');
+            const hh = String(d.getHours()).padStart(2, '0');
+            const min = String(d.getMinutes()).padStart(2, '0');
+            input.value = `${yyyy}-${mm}-${dd}T${hh}:${min}`;
         };
 
         window.saveCampaignSettings = async function() {
             const title = document.getElementById('edit-campaign-title').value.trim();
             const status = document.getElementById('edit-campaign-status').value;
             const deadline = document.getElementById('edit-campaign-deadline').value;
-            const targetAmount = Number(document.getElementById('edit-campaign-target').value) || 3000;
+            const rawTarget = Number(document.getElementById('edit-campaign-target').value);
+            const targetAmount = (!Number.isNaN(rawTarget) && rawTarget >= 0) ? rawTarget : 3000;
             const adminPassword = document.getElementById('edit-admin-password').value.trim() || '8888';
             const announcement = document.getElementById('edit-campaign-announcement').value.trim();
 
@@ -2788,140 +2617,214 @@ function saveConfigValue(sheet, key, value) {
             };
 
             saveLocalCache();
-            renderAll();
+            renderAll(false);
 
             if (state.gasUrl) {
                 showToast('正在將開團設定同步至 Google 試算表...', 'info');
                 const res = await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, false);
-                if (!res) return;
+                if (!res) {
+                    showToast('警告：本機已暫存設定，但寫入 Google 試算表失敗，請確認 Apps Script 已建立新版本部署！', 'error');
+                    return;
+                }
             }
-            showToast('開團設定已成功儲存並更新！', 'success');
+            showToast(`開團設定已成功儲存！（免運目標 $${targetAmount.toLocaleString()} / 管理密碼已更新）`, 'success');
         };
 
-        window.openGasGuideModal = function() {
-            const codeBlock = document.getElementById('gas-backend-code-block');
-            if (codeBlock) codeBlock.textContent = GAS_BACKEND_TEMPLATE;
-            openModal('gas-guide-modal');
+        window.toggleProductActive = async function(prodId) {
+            const p = (state.settings.products || []).find(item => item.id === prodId);
+            if (!p) return;
+            p.active = p.active === false ? true : false;
+            saveLocalCache();
+            renderAll(false);
+            if (state.gasUrl) {
+                await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, true);
+            }
         };
 
-        window.copyGasBackendCode = function() {
-            copyTextToClipboard(GAS_BACKEND_TEMPLATE, '已複製最新版 Google Apps Script 程式碼！');
+        window.openProductModal = function(prodId = null) {
+            const isEdit = Boolean(prodId);
+            document.getElementById('product-modal-title').textContent = isEdit ? '編輯商品資訊' : '新增團購商品';
+            if (isEdit) {
+                const p = state.settings.products.find(item => item.id === prodId);
+                if (!p) return;
+                document.getElementById('prod-edit-id').value = p.id;
+                document.getElementById('prod-edit-no').value = p.no || '';
+                document.getElementById('prod-edit-category').value = p.category || '';
+                document.getElementById('prod-edit-name').value = p.name || '';
+                document.getElementById('prod-edit-image').value = p.image || '';
+                updateProductImagePreview(p.image || '');
+                document.getElementById('prod-edit-market').value = p.marketPrice || '';
+                document.getElementById('prod-edit-price').value = p.groupPrice || '';
+                document.getElementById('prod-edit-dietary').value = p.dietary || '奶素';
+                document.getElementById('prod-edit-spec').value = p.spec || '';
+                document.getElementById('prod-edit-shelf').value = p.shelfLife || '';
+                document.getElementById('prod-edit-promo').value = p.promo || '';
+            } else {
+                const nextNo = (state.settings.products || []).length + 1;
+                document.getElementById('prod-edit-id').value = '';
+                document.getElementById('prod-edit-no').value = nextNo;
+                document.getElementById('prod-edit-category').value = '經典袋裝系列';
+                document.getElementById('prod-edit-name').value = '';
+                document.getElementById('prod-edit-image').value = '';
+                updateProductImagePreview('');
+                document.getElementById('prod-edit-market').value = '';
+                document.getElementById('prod-edit-price').value = '';
+                document.getElementById('prod-edit-dietary').value = '奶素';
+                document.getElementById('prod-edit-spec').value = '';
+                document.getElementById('prod-edit-shelf').value = '';
+                document.getElementById('prod-edit-promo').value = '';
+            }
+            document.getElementById('product-edit-modal').classList.remove('hidden');
         };
 
-        window.saveAndTestGasUrl = async function() {
-            const rawUrl = document.getElementById('edit-gas-url').value.trim();
-            if (!rawUrl || !rawUrl.startsWith('https://script.google.com/')) {
-                showToast('請輸入正確的 Google Apps Script 部署網址（https://script.google.com/.../exec）', 'error');
+        window.saveProductForm = async function() {
+            const id = document.getElementById('prod-edit-id').value;
+            const no = Number(document.getElementById('prod-edit-no').value) || 0;
+            const category = document.getElementById('prod-edit-category').value.trim() || '精選商品';
+            const name = document.getElementById('prod-edit-name').value.trim();
+            const image = document.getElementById('prod-edit-image').value.trim();
+            const marketPrice = Number(document.getElementById('prod-edit-market').value) || 0;
+            const groupPrice = Number(document.getElementById('prod-edit-price').value);
+            const dietary = document.getElementById('prod-edit-dietary').value.trim() || '奶素';
+            const spec = document.getElementById('prod-edit-spec').value.trim();
+            const shelfLife = document.getElementById('prod-edit-shelf').value.trim();
+            const promo = document.getElementById('prod-edit-promo').value.trim();
+
+            if (!name || isNaN(groupPrice) || groupPrice <= 0) {
+                showToast('請填寫商品名稱與正確的團購優惠價！', 'error');
                 return;
             }
-            state.gasUrl = rawUrl;
-            localStorage.setItem(GAS_URL_STORAGE_KEY, rawUrl);
-            updateConnectionBadge('connecting');
-            showToast('正在測試連線至 Google 試算表...', 'info');
-            const res = await syncWithGoogleSheet({ action: 'getAll' }, false);
-            if (res) {
-                startPollingLoop();
-                showToast('連線成功！已與 Google 試算表即時同步', 'success');
+
+            const products = [...(state.settings.products || [])];
+            if (id) {
+                const idx = products.findIndex(p => p.id === id);
+                if (idx !== -1) {
+                    products[idx] = { ...products[idx], no, category, name, image, marketPrice, groupPrice, dietary, spec, shelfLife, promo };
+                }
+            } else {
+                products.push({
+                    id: 'p_' + Date.now(),
+                    no, category, name, image, marketPrice, groupPrice, dietary, spec, shelfLife, promo,
+                    active: true
+                });
             }
+
+            state.settings.products = products;
+            saveLocalCache();
+            closeModal('product-edit-modal');
+            renderAll(false);
+
+            if (state.gasUrl) {
+                showToast('正在將商品與照片同步至 Google 試算表...', 'info');
+                const res = await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, false);
+                if (!res) {
+                    showToast('照片同步至 Google 試算表失敗（可能檔案過大），請改用精簡照片或圖片網址', 'error');
+                    return;
+                }
+            }
+            showToast('商品資料已儲存並同步！', 'success');
         };
 
-        window.clearGasUrl = function() {
-            state.gasUrl = '';
-            localStorage.removeItem(GAS_URL_STORAGE_KEY);
-            document.getElementById('edit-gas-url').value = '';
-            if (pollingTimer) clearInterval(pollingTimer);
-            updateConnectionBadge('offline');
-            showToast('已清除自訂試算表網址', 'info');
+        window.confirmDeleteProduct = function(prodId) {
+            const p = (state.settings.products || []).find(item => item.id === prodId);
+            if (!p) return;
+            openConfirmModal(
+                '確定要刪除此商品嗎？',
+                `即將從目錄移除「${p.name}」。`,
+                async () => {
+                    state.settings.products = state.settings.products.filter(item => item.id !== prodId);
+                    saveLocalCache();
+                    renderAll(false);
+                    if (state.gasUrl) {
+                        await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, false);
+                    }
+                    showToast('已刪除商品', 'success');
+                }
+            );
         };
 
         window.openBulkImportModal = function() {
             document.getElementById('bulk-import-text').value = '';
-            openModal('bulk-import-modal');
+            document.getElementById('bulk-import-modal').classList.remove('hidden');
         };
 
         window.processBulkImport = async function() {
             const raw = document.getElementById('bulk-import-text').value.trim();
             const replace = document.getElementById('bulk-replace-existing').checked;
             if (!raw) {
-                showToast('請先貼上要匯入的商品資料！', 'warning');
+                showToast('請貼上要匯入的商品資料列！', 'error');
                 return;
             }
 
             const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
-            const parsedItems = [];
-            let startNo = replace ? 1 : state.settings.products.length + 1;
+            const baseList = replace ? [] : [...(state.settings.products || [])];
+            let added = 0;
 
-            lines.forEach((line, idx) => {
+            lines.forEach((line, i) => {
                 const parts = line.includes('｜') ? line.split('｜') : line.split(',');
                 if (parts.length >= 2) {
                     const name = (parts[0] || '').trim();
-                    const category = (parts[1] || '精選商品').trim();
-                    const spec = (parts[2] || '').trim();
-                    const dietary = (parts[3] || '奶素').trim();
-                    const shelfLife = (parts[4] || '').trim();
-                    const marketPrice = Number((parts[5] || '0').replace(/[^\d]/g, '')) || 0;
-                    const groupPrice = Number((parts[6] || parts[5] || '0').replace(/[^\d]/g, '')) || marketPrice;
-
-                    if (name && groupPrice > 0) {
-                        parsedItems.push({
-                            id: 'imp_' + Date.now() + '_' + idx,
-                            no: startNo++,
+                    const groupPrice = Number((parts[parts.length - 1] || '').trim());
+                    if (name && !isNaN(groupPrice) && groupPrice > 0) {
+                        baseList.push({
+                            id: 'p_bulk_' + Date.now() + '_' + i,
+                            no: baseList.length + 1,
                             name,
-                            category,
-                            spec,
-                            dietary,
-                            shelfLife,
-                            marketPrice: marketPrice || groupPrice,
+                            category: (parts[1] || '精選商品').trim(),
+                            spec: (parts[2] || '').trim(),
+                            dietary: (parts[3] || '奶素').trim(),
+                            shelfLife: (parts[4] || '').trim(),
+                            marketPrice: Number((parts[5] || groupPrice).trim()) || groupPrice,
                             groupPrice,
                             promo: '',
                             active: true
                         });
+                        added++;
                     }
                 }
             });
 
-            if (parsedItems.length === 0) {
-                showToast('無法解析商品格式，請確認每行包含「商品名稱｜分類｜規格｜素食別｜保存期限｜市價｜團購價」', 'error');
+            if (added === 0) {
+                showToast('無法解析商品格式，請確認每行包含「商品名稱｜...｜團購價」', 'error');
                 return;
             }
 
-            state.settings.products = replace ? parsedItems : [...state.settings.products, ...parsedItems];
+            state.settings.products = baseList;
             saveLocalCache();
             closeModal('bulk-import-modal');
-            renderAll();
+            renderAll(false);
             if (state.gasUrl) {
-                await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, true);
+                await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, false);
             }
-            showToast(`成功匯入 ${parsedItems.length} 項商品！`, 'success');
+            showToast(`成功匯入 ${added} 項商品！`, 'success');
         };
 
         window.confirmClearAllOrders = function() {
-            showCustomConfirm(
-                '確定清空全部團購訂單？',
-                '此操作會將目前所有團員的點單紀錄全部清除（建議先匯出 CSV 備份，通常用於開下一檔新團購前重置）。',
+            openConfirmModal(
+                '確定要清空所有團員訂單嗎？',
+                '此操作會清除目前全部訂單紀錄（建議先匯出 Excel 備份），通常用於開啟新一檔團購前重置。',
                 async () => {
+                    state.orders = [];
+                    saveLocalCache();
+                    renderAll(true);
                     if (state.gasUrl) {
                         await syncWithGoogleSheet({ action: 'clearAllOrders' }, false);
-                    } else {
-                        state.orders = [];
-                        saveLocalCache();
-                        renderAll();
                     }
-                    showToast('已清空所有訂單紀錄！', 'success');
+                    showToast('已清空所有訂單！', 'success');
                 }
             );
         };
 
         window.confirmResetDefaultCatalog = function() {
-            showCustomConfirm(
-                '還原預設 20 項商品？',
-                '將還原為「周周花生糖｜傳承三代七十年杏仁花生酥糖」完整 20 項預設商品目錄。',
+            openConfirmModal(
+                '還原周周花生糖預設 20 項商品？',
+                '將把商品目錄重設為原始 20 項周周花生糖清單。',
                 async () => {
                     state.settings.products = JSON.parse(JSON.stringify(DEFAULT_PRODUCTS));
                     saveLocalCache();
-                    renderAll();
+                    renderAll(false);
                     if (state.gasUrl) {
-                        await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, true);
+                        await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, false);
                     }
                     showToast('已還原預設 20 項商品目錄！', 'success');
                 }
@@ -2929,130 +2832,76 @@ function saveConfigValue(sheet, key, value) {
         };
 
         // ==========================================
-        // SHARE MEMBER LINK MODAL
+        // UTILITIES: MODALS, TOAST, CLIPBOARD, ESCAPE
         // ==========================================
-        function buildMemberShareUrl() {
-            const url = new URL(window.location.href);
-            url.searchParams.set('role', 'member');
-            // Append version param so LINE In-App Browser bypasses old cached HTML
-            url.searchParams.set('v', '20261127');
-            url.hash = '';
-            return url.toString();
-        }
-
-        window.openShareMemberModal = function() {
-            const shareUrl = buildMemberShareUrl();
-            const deadlineText = formatDeadlineDisplay(state.settings.deadline);
-            const targetAmt = Number(state.settings.targetAmount || 3000).toLocaleString();
-
-            const inviteMessage = [
-                `🧧【寶緯粗呷粗勝團｜開團啦！】`,
-                `🔥 本團主題：${state.settings.title}`,
-                `⏰ 收單截止：${deadlineText}`,
-                `🚚 免運門檻：全團滿 $${targetAmt} 免運`,
-                `👉 點此立即線上點單（手機/電腦皆可直接填單）：`,
-                shareUrl
-            ].join('\n');
-
-            document.getElementById('share-member-url-input').value = shareUrl;
-            document.getElementById('share-member-invite-text').value = inviteMessage;
-
-            const isLocal = window.location.protocol === 'file:' || window.location.hostname === 'localhost';
-            document.getElementById('share-local-file-hint').classList.toggle('hidden', !isLocal);
-
-            openModal('share-member-modal');
+        window.closeModal = function(modalId) {
+            document.getElementById(modalId)?.classList.add('hidden');
         };
 
-        window.copyShareMemberUrlOnly = function() {
-            const url = document.getElementById('share-member-url-input').value;
-            copyTextToClipboard(url, '已複製團員點單網址！');
-        };
-
-        window.copyShareMemberInviteText = function() {
-            const text = document.getElementById('share-member-invite-text').value;
-            copyTextToClipboard(text, '已複製 LINE 邀約文案與網址，快去群組貼上吧！');
-        };
-
-        // ==========================================
-        // UTILITY HELPERS (Modals, Clipboard, Toast)
-        // ==========================================
-        window.openModal = function(id) {
-            document.getElementById(id).classList.remove('hidden');
-        };
-
-        window.closeModal = function(id) {
-            document.getElementById(id).classList.add('hidden');
-        };
-
-        function showCustomConfirm(title, message, onConfirm) {
+        function openConfirmModal(title, message, onConfirm) {
             document.getElementById('confirm-title').textContent = title;
             document.getElementById('confirm-message').textContent = message;
             const okBtn = document.getElementById('confirm-ok-btn');
-            okBtn.onclick = () => {
+            const newBtn = okBtn.cloneNode(true);
+            okBtn.parentNode.replaceChild(newBtn, okBtn);
+            newBtn.addEventListener('click', () => {
                 closeModal('custom-confirm-modal');
                 onConfirm();
-            };
-            openModal('custom-confirm-modal');
+            });
+            document.getElementById('custom-confirm-modal').classList.remove('hidden');
         }
 
-        function copyTextToClipboard(text, successMsg) {
-            const textarea = document.createElement('textarea');
-            textarea.value = text;
-            textarea.style.position = 'fixed';
-            textarea.style.opacity = '0';
-            document.body.appendChild(textarea);
-            textarea.select();
+        function copyTextFallback(text, successMsg) {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
             try {
                 document.execCommand('copy');
                 showToast(successMsg, 'success');
-            } catch (err) {
-                showToast('複製失敗，請手動全選複製', 'error');
+            } catch (e) {
+                showToast('複製失敗，請手動選取複製', 'error');
             }
-            document.body.removeChild(textarea);
+            document.body.removeChild(ta);
         }
 
-        function showToast(message, type = 'info') {
+        function showToast(msg, type = 'info') {
             const container = document.getElementById('toast-container');
             const toast = document.createElement('div');
             const styles = {
-                success: 'bg-emerald-700 text-white border-emerald-400',
-                error: 'bg-rose-700 text-white border-rose-400',
-                warning: 'bg-amber-600 text-white border-amber-300',
-                info: 'bg-stone-800 text-white border-stone-600'
+                success: 'bg-emerald-800 text-white border-emerald-400',
+                error: 'bg-rose-800 text-white border-rose-400',
+                info: 'bg-stone-900 text-amber-100 border-amber-400'
             };
             const icons = {
-                success: 'fa-circle-check',
-                error: 'fa-circle-xmark',
-                warning: 'fa-triangle-exclamation',
-                info: 'fa-circle-info'
+                success: 'fa-circle-check text-emerald-300',
+                error: 'fa-circle-exclamation text-rose-300',
+                info: 'fa-circle-info text-amber-300'
             };
-
-            toast.className = `pointer-events-auto px-4 py-3 rounded-2xl shadow-xl border text-xs sm:text-sm font-bold flex items-center gap-2.5 max-w-xs sm:max-w-sm transition-all duration-300 ${styles[type] || styles.info}`;
-            toast.innerHTML = `<i class="fa-solid ${icons[type] || icons.info} shrink-0"></i><span>${escapeHtml(message)}</span>`;
+            toast.className = `pointer-events-auto max-w-xs sm:max-w-sm px-4 py-3 rounded-2xl shadow-xl border text-xs sm:text-sm font-bold flex items-center gap-2.5 transition-all duration-300 ${styles[type] || styles.info}`;
+            toast.innerHTML = `<i class="fa-solid ${icons[type] || icons.info} text-base shrink-0"></i><span>${escapeHtml(msg)}</span>`;
             container.appendChild(toast);
-
             setTimeout(() => {
                 toast.style.opacity = '0';
-                toast.style.transform = 'translateY(-8px)';
+                toast.style.transform = 'translateY(-6px)';
                 setTimeout(() => toast.remove(), 300);
             }, 3200);
         }
 
         function escapeHtml(str) {
-            if (!str) return '';
-            return String(str)
+            return String(str ?? '')
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;')
                 .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#039;');
+                .replace(/'/g, '&#39;');
         }
 
-        // Start application on window load
-        window.addEventListener('DOMContentLoaded', () => {
-            startCountdownTicker();
-            initApp();
-        });
+        // Start Countdown Tick & Initialize App
+        setInterval(updateCountdownUI, 1000);
+        window.addEventListener('DOMContentLoaded', initApp);
     </script>
 </body>
 </html>
