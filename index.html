@@ -2744,6 +2744,103 @@ function saveConfigValue(sheet, key, value) {
             );
         };
 
+        window.toggleProductActive = async function(prodId) {
+            const target = state.settings.products.find(p => p.id === prodId);
+            if (!target) return;
+            target.active = target.active === false ? true : false;
+            saveLocalCache();
+            renderAll();
+            if (state.gasUrl) {
+                await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, true);
+            }
+            showToast(target.active ? `已將「${target.name}」上架` : `已將「${target.name}」下架`, 'info');
+        };
+
+        window.setQuickDeadline = function(preset) {
+            const input = document.getElementById('edit-campaign-deadline');
+            if (!input) return;
+            if (preset === 'clear') {
+                input.value = '';
+                return;
+            }
+            const d = new Date();
+            if (preset === 'today17') {
+                d.setHours(17, 0, 0, 0);
+            } else if (preset === 'tomorrow12') {
+                d.setDate(d.getDate() + 1);
+                d.setHours(12, 0, 0, 0);
+            } else if (preset === 'plus3days') {
+                d.setDate(d.getDate() + 3);
+                d.setHours(23, 59, 0, 0);
+            }
+            input.value = formatToDatetimeLocalValue(d.toISOString());
+        };
+
+        window.saveCampaignSettings = async function() {
+            const title = document.getElementById('edit-campaign-title').value.trim();
+            const status = document.getElementById('edit-campaign-status').value;
+            const deadline = document.getElementById('edit-campaign-deadline').value;
+            const targetAmount = Number(document.getElementById('edit-campaign-target').value) || 3000;
+            const adminPassword = document.getElementById('edit-admin-password').value.trim() || '8888';
+            const announcement = document.getElementById('edit-campaign-announcement').value.trim();
+
+            state.settings = {
+                ...state.settings,
+                title: title || DEFAULT_SETTINGS.title,
+                status,
+                deadline,
+                targetAmount,
+                adminPassword,
+                announcement
+            };
+
+            saveLocalCache();
+            renderAll();
+
+            if (state.gasUrl) {
+                showToast('正在將開團設定同步至 Google 試算表...', 'info');
+                const res = await syncWithGoogleSheet({ action: 'saveSettings', settings: state.settings }, false);
+                if (!res) return;
+            }
+            showToast('開團設定已成功儲存並更新！', 'success');
+        };
+
+        window.openGasGuideModal = function() {
+            const codeBlock = document.getElementById('gas-backend-code-block');
+            if (codeBlock) codeBlock.textContent = GAS_BACKEND_TEMPLATE;
+            openModal('gas-guide-modal');
+        };
+
+        window.copyGasBackendCode = function() {
+            copyTextToClipboard(GAS_BACKEND_TEMPLATE, '已複製最新版 Google Apps Script 程式碼！');
+        };
+
+        window.saveAndTestGasUrl = async function() {
+            const rawUrl = document.getElementById('edit-gas-url').value.trim();
+            if (!rawUrl || !rawUrl.startsWith('https://script.google.com/')) {
+                showToast('請輸入正確的 Google Apps Script 部署網址（https://script.google.com/.../exec）', 'error');
+                return;
+            }
+            state.gasUrl = rawUrl;
+            localStorage.setItem(GAS_URL_STORAGE_KEY, rawUrl);
+            updateConnectionBadge('connecting');
+            showToast('正在測試連線至 Google 試算表...', 'info');
+            const res = await syncWithGoogleSheet({ action: 'getAll' }, false);
+            if (res) {
+                startPollingLoop();
+                showToast('連線成功！已與 Google 試算表即時同步', 'success');
+            }
+        };
+
+        window.clearGasUrl = function() {
+            state.gasUrl = '';
+            localStorage.removeItem(GAS_URL_STORAGE_KEY);
+            document.getElementById('edit-gas-url').value = '';
+            if (pollingTimer) clearInterval(pollingTimer);
+            updateConnectionBadge('offline');
+            showToast('已清除自訂試算表網址', 'info');
+        };
+
         window.openBulkImportModal = function() {
             document.getElementById('bulk-import-text').value = '';
             openModal('bulk-import-modal');
